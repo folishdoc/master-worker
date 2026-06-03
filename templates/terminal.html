@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>终端 · {{ name }}</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden}
+  body{
+    font-family:"Cascadia Code","Fira Code","Consolas","微软雅黑",monospace;
+    background:#0a0a12;color:#c0c0d0;font-size:13px;
+    display:flex;flex-direction:column;
+  }
+
+  .header{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:6px 12px;background:#0d0d18;
+    border-bottom:1px solid rgba(255,255,255,0.04);flex-shrink:0;
+  }
+  .header .back{
+    color:#555;text-decoration:none;font-size:12px;padding:2px 8px;
+    border-radius:3px;transition:all .1s;
+  }
+  .header .back:hover{background:rgba(255,255,255,0.04);color:#888}
+  .header .title{font-weight:700;font-size:13px;display:flex;align-items:center;gap:6px}
+  .header .title .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
+  .header .title .dot.alive{background:#67c23a}
+  .header .title .dot.dead{background:#555}
+  .header .title .label{color:#667eea}
+  .header .info{font-size:10px;color:#555}
+  .header .sse-dot{width:4px;height:4px;border-radius:50%;display:inline-block}
+  .header .sse-dot.ok{background:#67c23a}
+  .header .sse-dot.err{background:#f56c6c}
+
+  #output{
+    flex:1;overflow-y:auto;padding:4px 0;
+    font-size:12px;line-height:1.7;
+  }
+  #output::-webkit-scrollbar{width:4px}
+  #output::-webkit-scrollbar-track{background:transparent}
+  #output::-webkit-scrollbar-thumb{background:#222;border-radius:2px}
+
+  .line{
+    display:flex;gap:6px;align-items:flex-start;
+    padding:0 12px;min-height:20px;
+  }
+  .line .ln{color:#222;user-select:none;width:28px;flex-shrink:0;text-align:right;font-size:10px;padding-top:1px}
+  .line .lt{flex:1;white-space:pre-wrap;word-break:break-all}
+
+  .line.input .lt{color:#67c23a}
+  .line.output .lt{color:#7ec8e3}
+  .line.tool .lt{color:#e6a23c}
+  .line.system .lt{color:#555;font-size:11px}
+  .line.error .lt{color:#f56c6c}
+
+  .line .lt .hl{color:#667eea;font-weight:600}
+  .line .lt .ok{color:#67c23a}
+
+  .input-bar{
+    display:flex;align-items:center;padding:6px 12px;gap:6px;
+    background:#0d0d18;border-top:1px solid rgba(255,255,255,0.04);
+    flex-shrink:0;
+  }
+  .input-bar .prompt{color:#667eea;font-size:12px;flex-shrink:0}
+  .input-bar input{
+    flex:1;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.06);
+    color:#ddd;padding:5px 8px;border-radius:4px;font-size:12px;
+    font-family:inherit;outline:none;transition:border-color .15s;
+  }
+  .input-bar input:focus{border-color:rgba(102,126,234,0.4)}
+  .input-bar input::placeholder{color:#333}
+  .input-bar button{
+    background:rgba(102,126,234,0.12);border:1px solid rgba(102,126,234,0.2);
+    color:#667eea;padding:5px 12px;border-radius:4px;font-size:11px;
+    cursor:pointer;font-family:inherit;transition:all .1s;
+  }
+  .input-bar button:hover{background:rgba(102,126,234,0.2)}
+
+  #empty-msg{
+    text-align:center;padding:40px;color:#222;font-size:12px;
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <a class="back" href="/">← 返回</a>
+  <div class="title">
+    <span class="dot" id="statusDot"></span>
+    <span class="label" id="nameLabel">{{ name }}</span>
+    <span class="info" id="infoLabel"></span>
+  </div>
+  <span><span class="sse-dot ok" id="sseDot"></span></span>
+</div>
+
+<div id="output"><div id="empty-msg">连接中...</div></div>
+
+<div class="input-bar">
+  <span class="prompt">$</span>
+  <input id="input" type="text" placeholder="输入命令... (dispatch/start/stop/list)" autofocus>
+  <button id="sendBtn">发送</button>
+</div>
+
+<script>
+const NAME = '{{ name }}';
+const OUTPUT = document.getElementById('output');
+const INPUT = document.getElementById('input');
+const SEND_BTN = document.getElementById('sendBtn');
+const STATUS_DOT = document.getElementById('statusDot');
+const INFO_LABEL = document.getElementById('infoLabel');
+const SSE_DOT = document.getElementById('sseDot');
+
+let lineCount = 0;
+let since = 0;
+let evtSource = null;
+
+function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+
+function h(l){
+  let r = esc(l);
+  r = r.replace(/\[(\w+)\]/g,'<span class="hl">[$1]</span>');
+  r = r.replace(/(✓)/g,'<span class="ok">$1</span>');
+  r = r.replace(/(→)/g,'<span class="hl">$1</span>');
+  return r;
+}
+
+function addLines(lines){
+  for (const ln of lines) {
+    const kind = ln.kind || 'system';
+    const text = ln.text || '';
+    if (!text) continue;
+    lineCount++;
+    const div = document.createElement('div');
+    div.className = 'line ' + kind;
+    div.innerHTML = `<span class="ln">${lineCount}</span><span class="lt">${h(text)}</span>`;
+    OUTPUT.appendChild(div);
+  }
+  // Remove empty message
+  const empty = document.getElementById('empty-msg');
+  if (empty) empty.remove();
+  // Auto scroll
+  OUTPUT.scrollTop = OUTPUT.scrollHeight;
+}
+
+async function loadHistory(){
+  try {
+    const r = await fetch('/api/terminal/'+NAME+'/history?limit=200');
+    const d = await r.json();
+    if (d.lines && d.lines.length > 0) {
+      addLines(d.lines);
+      since = d.total;
+    }
+  } catch(e){
+    OUTPUT.innerHTML = '<div id="empty-msg" style="color:#f56c6c">连接失败</div>';
+  }
+}
+
+function connectSSE(){
+  if (evtSource) evtSource.close();
+  evtSource = new EventSource('/api/terminal/'+NAME+'/stream?since='+since);
+  SSE_DOT.className = 'sse-dot ok';
+
+  evtSource.onmessage = e => {
+    try {
+      const d = JSON.parse(e.data);
+      if (d.lines && d.lines.length > 0) {
+        addLines(d.lines);
+        since = d.total;
+      }
+    } catch(err){ console.error(err) }
+  };
+
+  evtSource.onerror = () => {
+    SSE_DOT.className = 'sse-dot err';
+    setTimeout(connectSSE, 3000);
+  };
+}
+
+async function sendInput(){
+  const text = INPUT.value.trim();
+  if (!text) return;
+  INPUT.value = '';
+
+  // Optimistically show the input line
+  addLines([{kind:'input', text: '$ ' + text}]);
+
+  try {
+    const r = await fetch('/api/terminal/'+NAME+'/send', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({text}),
+    });
+    const d = await r.json();
+    if (d.error) {
+      addLines([{kind:'error', text: '错误: '+d.error}]);
+    }
+  } catch(e){
+    addLines([{kind:'error', text: '请求失败: '+e}]);
+  }
+  INPUT.focus();
+}
+
+// Events
+INPUT.addEventListener('keydown', e => {
+  if (e.key === 'Enter') sendInput();
+});
+SEND_BTN.addEventListener('click', sendInput);
+
+// Init
+(async function(){
+  // Set header info
+  try {
+    const r = await fetch('/api/fleet');
+    const d = await r.json();
+    for (const w of d.workers || []) {
+      if (w.name === NAME) {
+        STATUS_DOT.className = w.alive ? 'dot alive' : 'dot dead';
+        INFO_LABEL.textContent = w.alive ? (w.version + ' · :' + w.port + ' · ' + formatUptime(w.uptime)) : '离线';
+        break;
+      }
+    }
+    if (NAME === 'master') {
+      INFO_LABEL.textContent = '主控 · dispatch 管理';
+    }
+  } catch(e){}
+
+  await loadHistory();
+  connectSSE();
+  INPUT.focus();
+})();
+
+function formatUptime(s){
+  if (!s||s<=0) return '';
+  if (s<60) return s+'s';
+  if (s<3600) return Math.floor(s/60)+'m'+(s%60)+'s';
+  return Math.floor(s/3600)+'h'+Math.floor((s%3600)/60)+'m';
+}
+</script>
+</body>
+</html>

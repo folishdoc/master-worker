@@ -8,6 +8,7 @@ import os
 import pathlib
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -37,6 +38,17 @@ TOOL_BUFFER_MAX = 200
 master_activity: list[dict] = []
 MASTER_ACTIVITY_LOCK = threading.Lock()
 MASTER_ACTIVITY_MAX = 200
+
+# Terminal buffer — ALL events (text + tool + system) per entity
+terminal_buffer: dict[str, list[dict]] = defaultdict(list)
+TERMINAL_BUFFER_LOCK = threading.Lock()
+TERMINAL_BUFFER_MAX = 500
+
+def _ts() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+def _time() -> str:
+    return datetime.now().strftime("%H:%M:%S")
 
 # ---------------------------------------------------------------------------
 # auth
@@ -111,6 +123,66 @@ def worker_info(name: str, info: dict) -> dict:
 # master status
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Master terminal buffer (from dispatch.log)
+# ---------------------------------------------------------------------------
+
+DISPATCH_LOG_LINES: list[str] = []
+DISPATCH_LOG_LOCK = threading.Lock()
+
+def refresh_dispatch_log_buffer():
+    """Read new lines from dispatch.log into terminal_buffer['master']."""
+    global DISPATCH_LOG_LINES
+    if not DISPATCH_LOG.exists():
+        return
+    content = DISPATCH_LOG.read_text(encoding="utf-8", errors="replace")
+    all_lines = content.splitlines()
+    with DISPATCH_LOG_LOCK:
+        new_lines = all_lines[len(DISPATCH_LOG_LINES):]
+        if new_lines:
+            with TERMINAL_BUFFER_LOCK:
+                for line in new_lines:
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    kind = "system"
+                    if "error" in stripped.lower(): kind = "error"
+                    elif "session:" in stripped: kind = "system"
+                    elif "→" in stripped or "✓" in stripped: kind = "tool"
+                    elif stripped.startswith("{"): continue  # skip JSON blocks
+                    terminal_buffer["master"].append({
+                        "kind": kind, "ts": _time(), "source": "master",
+                        "text": stripped,
+                    })
+                if len(terminal_buffer["master"]) > TERMINAL_BUFFER_MAX:
+                    del terminal_buffer["master"][:50]
+            DISPATCH_LOG_LINES = all_lines
+
+
+# ---------------------------------------------------------------------------
+# Fleet management helpers (invoke fleet.py subprocess)
+# ---------------------------------------------------------------------------
+
+FLEET_PY = BASE / "fleet.py"
+
+def _fleet_run(*args: str, timeout: float = 15) -> tuple[int, str]:
+    """Run a fleet.py subcommand and return (returncode, output_text)."""
+    env = os.environ.copy()
+    if PASSWORD_ENV in env:
+        env[PASSWORD_ENV] = env[PASSWORD_ENV]
+    try:
+        r = subprocess.run(
+            [sys.executable, str(FLEET_PY), *args],
+            capture_output=True, text=True, timeout=timeout,
+            env=env,
+        )
+        output = (r.stdout + r.stderr).strip()
+        return r.returncode, output
+    except subprocess.TimeoutExpired:
+        return 1, f"超时 ({timeout}s)"
+    except Exception as e:
+        return 1, str(e)
+
 def read_master_status() -> dict:
     if MASTER_STATUS.exists():
         try:
@@ -131,60 +203,101 @@ def read_master_status() -> dict:
 
 WORKER_SSE_THREADS: dict[str, threading.Thread] = {}
 
-def parse_tool_event(data: dict) -> dict | None:
+def parse_worker_event(data: dict) -> dict | None:
+    """Parse a raw SSE event from worker /event endpoint.
+
+    opencode /event SSE format (one event per line):
+      data: {"id":"evt_xxx","type":"message.part.updated","properties":{
+        "sessionID":"ses_xxx","part":{"id":"...","type":"tool|text",
+          "tool":"bash","state":{"status":"running|completed","input":{...},"output":"..."}}
+      }}
+
+    Session events:
+      session.idle, session.created, session.status, session.error
+    """
     if not isinstance(data, dict):
         return None
     ev_type = data.get("type", "")
+    props = data.get("properties", {}) or {}
+    t = _time()
+
+    # ── session lifecycle events ──
+    if ev_type == "session.idle" or (ev_type == "session.status" and (props.get("status") or {}).get("type") == "idle"):
+        return {"kind": "system", "ts": t, "source": "", "text": "── 会话结束 ──"}
+    if ev_type == "session.error":
+        err = props.get("error", "?")
+        return {"kind": "error", "ts": t, "source": "", "text": f"会话错误: {err}"}
+
+    # ── message.part.updated ──
     if ev_type != "message.part.updated":
         return None
-    props = data.get("properties", {}) or {}
-    part_id = props.get("part_id") or data.get("id", "")
-    status = props.get("status", "")
-    tool_type = props.get("type", "")
-    tool_name = props.get("name", "")
-    inp = props.get("input", "") or props.get("arguments", "")
-    out = props.get("output", "")
-    the_type = tool_name or tool_type
-    the_input = str(inp)[:5000] if inp else ""
-    the_output = str(out)[:5000] if out else ""
 
-    # Tool type icon / label
-    label = the_type
-    if "read" in the_type.lower():
-        # Extract filename from input (typically a path)
-        label = "read"
-    elif "edit" in the_type.lower() or "write" in the_type.lower():
-        label = "edit"
-    elif "bash" in the_type.lower() or "shell" in the_type.lower() or "command" in the_type.lower():
-        label = "bash"
-    elif "todowrite" in the_type.lower() or "todo" in the_type.lower():
-        label = "todowrite"
-    elif "grep" in the_type.lower() or "search" in the_type.lower() or "glob" in the_type.lower():
-        label = "search"
-    elif "question" in the_type.lower() or "ask" in the_type.lower():
-        label = "question"
-    elif "think" in the_type.lower():
-        label = "think"
-    elif "task" in the_type.lower() or "explore" in the_type.lower():
-        label = "task"
+    part = props.get("part") or {}
+    ptype = part.get("type", "")
 
-    return {
-        "id": part_id,
-        "status": status,
-        "tool": label,
-        "tool_type": tool_type,
-        "input": the_input,
-        "output": the_output,
-        "ts": datetime.now().isoformat(timespec="seconds"),
-    }
+    # ── text part (AI response) ──
+    if ptype == "text":
+        text = part.get("text", "") or part.get("delta", "")
+        if text:
+            return {"kind": "output", "ts": t, "source": "", "text": str(text)[:5000]}
+
+    # ── tool part ──
+    if ptype == "tool":
+        state = part.get("state") or {}
+        status = state.get("status", "")
+        tool_name = part.get("tool", "?")
+        inp = state.get("input") or {}
+        out = state.get("output", "")
+
+        # Format input as printable string
+        inp_str = str(inp.get("command", "") or inp.get("filePath", "") or json.dumps(inp, ensure_ascii=False))[:5000]
+        out_str = str(out)[:5000]
+
+        label = tool_name
+        tl = tool_name.lower()
+        if "read" in tl: label = "read"
+        elif "edit" in tl or "write" in tl: label = "edit"
+        elif "bash" in tl or "shell" in tl or "command" in tl: label = "bash"
+        elif "grep" in tl or "search" in tl or "glob" in tl: label = "search"
+        elif "todowrite" in tl or "todo" in tl: label = "todowrite"
+        elif "question" in tl: label = "question"
+        elif "think" in tl: label = "think"
+        elif "task" in tl or "explore" in tl: label = "task"
+
+        marker = "✓" if status == "completed" else "→" if status == "running" else "·"
+        first_line = inp_str.split("\n")[0][:120]
+        text = f"{marker} [{label}] {first_line}"
+
+        return {
+            "kind": "tool",
+            "ts": t, "source": "",
+            "text": text,
+            "tool": label,
+            "status": status,
+            "input": inp_str,
+            "output": out_str,
+            "id": part.get("id", ""),
+        }
+
+    return None
 
 def worker_sse_listener(name: str, port: int):
-    url = f"http://127.0.0.1:{port}/api/chat/sse"
+    """Background thread: connect to worker's /event SSE endpoint.
+
+    Captures ALL events (tool calls, text responses, session lifecycle)
+    into terminal_buffer[name]. Also stores tool calls in tool_buffer[name]
+    for the legacy dashboard timeline.
+    """
+    url = f"http://127.0.0.1:{port}/event"
     auth = _auth()
+    skip_connect_log = False
     while True:
         try:
             with httpx.Client(auth=auth, timeout=None) as client:
                 with client.stream("GET", url) as resp:
+                    if not skip_connect_log:
+                        _push_terminal("master", "system", f"[{name}] SSE 已连接")
+                        skip_connect_log = True
                     buf = ""
                     for chunk in resp.iter_text():
                         buf += chunk
@@ -193,18 +306,58 @@ def worker_sse_listener(name: str, port: int):
                             line = line.strip()
                             if line.startswith("data: "):
                                 try:
-                                    parsed = parse_tool_event(json.loads(line[6:]))
-                                    if parsed:
-                                        with TOOL_BUFFER_LOCK:
-                                            b = tool_buffer[name]
-                                            b.append(parsed)
-                                            if len(b) > TOOL_BUFFER_MAX:
-                                                del b[:50]
+                                    raw = json.loads(line[6:])
+                                    ev_type = raw.get("type", "")
+                                    props = raw.get("properties", {}) or {}
+
+                                    # → tool_buffer (tool calls for legacy timeline)
+                                    if ev_type == "message.part.updated":
+                                        part = props.get("part") or {}
+                                        if part.get("type") == "tool":
+                                            state = part.get("state") or {}
+                                            inp = state.get("input") or {}
+                                            tool_entry = {
+                                                "id": part.get("id", ""),
+                                                "status": state.get("status", ""),
+                                                "tool": part.get("tool", "?"),
+                                                "tool_type": "tool",
+                                                "input": str(inp.get("command", "") or inp.get("filePath", "") or json.dumps(inp, ensure_ascii=False))[:5000],
+                                                "output": str(state.get("output", ""))[:5000],
+                                                "ts": _ts(),
+                                            }
+                                            with TOOL_BUFFER_LOCK:
+                                                b = tool_buffer[name]
+                                                b.append(tool_entry)
+                                                if len(b) > TOOL_BUFFER_MAX:
+                                                    del b[:50]
+
+                                    # → terminal_buffer (all events)
+                                    te = parse_worker_event(raw)
+                                    if te:
+                                        te["source"] = name
+                                        with TERMINAL_BUFFER_LOCK:
+                                            buf_list = terminal_buffer[name]
+                                            buf_list.append(te)
+                                            if len(buf_list) > TERMINAL_BUFFER_MAX:
+                                                del buf_list[:50]
                                 except json.JSONDecodeError:
                                     pass
+        except httpx.ConnectError:
+            _push_terminal("master", "system", f"[{name}] 连接断开，等待重连...")
+            skip_connect_log = False
         except Exception:
             pass
         time.sleep(5)
+
+
+def _push_terminal(entity: str, kind: str, text: str):
+    """Quick helper to push a line into a terminal buffer."""
+    entry = {"kind": kind, "ts": _time(), "source": entity if entity != "master" else "", "text": text}
+    with TERMINAL_BUFFER_LOCK:
+        buf = terminal_buffer[entity]
+        buf.append(entry)
+        if len(buf) > TERMINAL_BUFFER_MAX:
+            del buf[:50]
 
 def start_worker_sse_listeners():
     reg = load_registry()
@@ -229,6 +382,7 @@ def refresh_worker_listeners():
             del WORKER_SSE_THREADS[name]
 
 start_worker_sse_listeners()
+refresh_dispatch_log_buffer()
 
 # ---------------------------------------------------------------------------
 # routes
@@ -237,7 +391,12 @@ start_worker_sse_listeners()
 @app.route("/")
 def index():
     refresh_worker_listeners()
-    return render_template("dashboard.html")
+    return render_template("fleet.html")
+
+@app.route("/terminal/<name>")
+def terminal_view(name: str):
+    refresh_worker_listeners()
+    return render_template("terminal.html", name=name)
 
 @app.route("/api/workers")
 def api_workers():
@@ -325,6 +484,206 @@ def api_dispatch_log():
     content = DISPATCH_LOG.read_text(encoding="utf-8", errors="replace")
     all_lines = content.splitlines()
     return jsonify({"lines": all_lines[-count:], "total": len(all_lines)})
+
+# ---------------------------------------------------------------------------
+# Fleet overview API
+# ---------------------------------------------------------------------------
+
+@app.route("/api/fleet")
+def api_fleet():
+    refresh_worker_listeners()
+    reg = load_registry()
+    workers = [worker_info(n, i) for n, i in reg.get("workers", {}).items()]
+    workers.sort(key=lambda w: w["port"])
+    refresh_dispatch_log_buffer()
+    with TERMINAL_BUFFER_LOCK:
+        master_preview = [e["text"] for e in terminal_buffer.get("master", [])[-5:]]
+    return jsonify({
+        "master": read_master_status(),
+        "master_preview": master_preview,
+        "workers": workers,
+    })
+
+# ---------------------------------------------------------------------------
+# Terminal stream SSE — per-entity real-time output
+# ---------------------------------------------------------------------------
+
+@app.route("/api/terminal/<name>/stream")
+def api_terminal_stream(name: str):
+    since = request.args.get("since", 0, type=int)
+    def generate():
+        nonlocal since
+        while True:
+            if name == "master":
+                refresh_dispatch_log_buffer()
+            with TERMINAL_BUFFER_LOCK:
+                buf = list(terminal_buffer.get(name, []))
+            total = len(buf)
+            new_entries = buf[since:]
+            if new_entries:
+                since = total
+                yield f"data: {json.dumps({'lines': new_entries, 'total': total}, ensure_ascii=False)}\n\n"
+            time.sleep(1)
+    return Response(
+        generate(),
+        mimetype="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+@app.route("/api/terminal/<name>/history")
+def api_terminal_history(name: str):
+    limit = request.args.get("limit", 100, type=int)
+    if name == "master":
+        refresh_dispatch_log_buffer()
+    with TERMINAL_BUFFER_LOCK:
+        buf = list(terminal_buffer.get(name, []))
+    return jsonify({"lines": buf[-limit:], "total": len(buf)})
+
+# ---------------------------------------------------------------------------
+# Terminal send — user types something in the terminal view
+# ---------------------------------------------------------------------------
+
+@app.route("/api/terminal/<name>/send", methods=["POST"])
+def api_terminal_send(name: str):
+    data = request.get_json(silent=True) or {}
+    text = (data.get("text") or "").strip()
+    if not text:
+        return jsonify({"error": "empty"}), 400
+
+    if name == "master":
+        return _handle_master_input(text)
+    else:
+        return _handle_worker_input(name, text)
+
+
+def _handle_master_input(text: str):
+    """Parse and execute commands typed in the master terminal."""
+    parts = text.strip().split(maxsplit=1)
+    cmd = parts[0].lower()
+    rest = parts[1] if len(parts) > 1 else ""
+
+    _push_terminal("master", "input", f"$ {text}")
+
+    if cmd == "dispatch":
+        # dispatch <worker> <prompt...>
+        sub_parts = rest.split(maxsplit=1)
+        if len(sub_parts) < 2:
+            _push_terminal("master", "error", "用法: dispatch <worker> <prompt>")
+            return jsonify({"status": "error", "msg": "need worker + prompt"}), 400
+        target = sub_parts[0]
+        prompt = sub_parts[1]
+        _push_terminal("master", "system", f"派发任务到 {target}: {prompt[:60]}...")
+        # Run dispatch.py as subprocess — logs go to dispatch.log automatically
+        env = os.environ.copy()
+        dispatch_py = BASE / "dispatch.py"
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, str(dispatch_py), "run", target, prompt,
+                 "--log-file", str(DISPATCH_LOG)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=env, creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, 'CREATE_NO_WINDOW') else 0,
+            )
+            _push_terminal("master", "system", f"已派发 (PID {proc.pid})，日志实时输出中...")
+        except Exception as e:
+            _push_terminal("master", "error", f"派发失败: {e}")
+        return jsonify({"status": "ok"})
+
+    elif cmd in ("start",):
+        if not rest:
+            _push_terminal("master", "error", "用法: start <name>")
+            return jsonify({"status": "error", "msg": "need name"}), 400
+        _push_terminal("master", "system", f"启动 worker {rest}...")
+        rc, out = _fleet_run("start", "--name", rest)
+        for line in out.splitlines():
+            _push_terminal("master", "system" if rc == 0 else "error", f"  {line}")
+        return jsonify({"status": "ok" if rc == 0 else "error", "output": out})
+
+    elif cmd in ("stop",):
+        target = rest
+        if not target:
+            _push_terminal("master", "error", "用法: stop <name>")
+            return jsonify({"status": "error", "msg": "need name"}), 400
+        _push_terminal("master", "system", f"停止 worker {target}...")
+        rc, out = _fleet_run("stop", target)
+        for line in out.splitlines():
+            _push_terminal("master", "system" if rc == 0 else "error", f"  {line}")
+        return jsonify({"status": "ok" if rc == 0 else "error", "output": out})
+
+    elif cmd in ("restart",):
+        target = rest
+        if not target:
+            _push_terminal("master", "error", "用法: restart <name>")
+            return jsonify({"status": "error", "msg": "need name"}), 400
+        _push_terminal("master", "system", f"重启 worker {target}...")
+        rc, out = _fleet_run("restart", target)
+        for line in out.splitlines():
+            _push_terminal("master", "system" if rc == 0 else "error", f"  {line}")
+        return jsonify({"status": "ok" if rc == 0 else "error", "output": out})
+
+    elif cmd in ("list", "status", "ls"):
+        _push_terminal("master", "system", "查询 worker 列表...")
+        rc, out = _fleet_run("list")
+        for line in out.splitlines():
+            _push_terminal("master", "system", f"  {line}")
+        return jsonify({"status": "ok", "output": out})
+
+    else:
+        _push_terminal("master", "error", f"未知命令: {cmd}")
+        _push_terminal("master", "system", "可用: dispatch <worker> <prompt> | start/stop/restart <name> | list")
+        return jsonify({"status": "error", "msg": f"unknown cmd: {cmd}"}), 400
+
+
+def _handle_worker_input(name: str, text: str):
+    """Send a prompt to a worker AI."""
+    reg = load_registry()
+    w = reg["workers"].get(name)
+    if not w:
+        return jsonify({"error": f"worker {name} not found"}), 404
+    port = w["port"]
+    password = get_password()
+    auth_ = (SERVER_USERNAME, password)
+
+    _push_terminal(name, "input", f"$ {text}")
+
+    try:
+        # Create session
+        r = httpx.post(f"http://127.0.0.1:{port}/session", auth=auth_, json={"title": text[:60]}, timeout=5)
+        r.raise_for_status()
+        sess = r.json()
+        session_id = sess["id"]
+        _push_terminal(name, "system", f"会话: {session_id[:20]}...")
+
+        # Send prompt
+        body = {"parts": [{"type": "text", "text": text}], "agent": "build"}
+        httpx.post(f"http://127.0.0.1:{port}/session/{session_id}/prompt_async",
+                   auth=auth_, json=body, timeout=5).raise_for_status()
+
+        # The worker SSE listener will capture output automatically
+        _push_terminal(name, "system", "已发送，等待 AI 响应...")
+        return jsonify({"status": "ok", "session_id": session_id})
+    except httpx.HTTPError as e:
+        _push_terminal(name, "error", f"发送失败: {e}")
+        return jsonify({"error": str(e)}), 500
+
+# ---------------------------------------------------------------------------
+# Worker management endpoints (for overview page buttons)
+# ---------------------------------------------------------------------------
+
+@app.route("/api/workers/<name>/start", methods=["POST"])
+def api_worker_start(name: str):
+    _push_terminal("master", "system", f"启动 worker {name}...")
+    rc, out = _fleet_run("start", "--name", name)
+    for line in out.splitlines():
+        _push_terminal("master", "system", f"  {line}")
+    return jsonify({"status": "ok" if rc == 0 else "error", "output": out})
+
+@app.route("/api/workers/<name>/restart", methods=["POST"])
+def api_worker_restart(name: str):
+    _push_terminal("master", "system", f"重启 worker {name}...")
+    rc, out = _fleet_run("restart", name)
+    for line in out.splitlines():
+        _push_terminal("master", "system" if rc == 0 else "error", f"  {line}")
+    return jsonify({"status": "ok" if rc == 0 else "error", "output": out})
 
 @app.route("/api/events")
 def sse_events():

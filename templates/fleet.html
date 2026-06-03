@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>opencode Fleet</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Cascadia Code","Fira Code","Consolas","微软雅黑",monospace;
+    background:#0c0c18;color:#c0c0d0;padding:16px;min-height:100vh;font-size:13px;
+  }
+  h1{font-size:16px;font-weight:700;color:#eee;margin-bottom:12px}
+  h1 span{color:#667eea}
+
+  .grid{
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
+    gap:12px;margin-bottom:16px;
+  }
+
+  .card{
+    background:#0f0f1e;border:1px solid rgba(255,255,255,0.05);
+    border-radius:8px;padding:12px;cursor:pointer;
+    transition:border-color .15s,box-shadow .15s;
+  }
+  .card:hover{border-color:rgba(255,255,255,0.12);box-shadow:0 0 12px rgba(102,126,234,0.08)}
+  .card.master{background:#0e0e22;border-color:rgba(102,126,234,0.15)}
+  .card.dead{opacity:.5}
+
+  .card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .card-name{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px}
+  .card-name .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
+  .card-name .dot.alive{background:#67c23a}
+  .card-name .dot.dead{background:#555}
+  .card-name .badge{font-size:10px;color:#555;font-weight:400}
+  .card-actions{display:flex;gap:4px}
+  .card-actions button{
+    background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);
+    color:#888;padding:2px 6px;border-radius:3px;font-size:10px;cursor:pointer;font-family:inherit;
+    transition:all .1s;
+  }
+  .card-actions button:hover{background:rgba(102,126,234,0.15);color:#667eea;border-color:rgba(102,126,234,0.3)}
+  .card-actions button.danger:hover{background:rgba(245,108,108,0.15);color:#f56c6c;border-color:rgba(245,108,108,0.3)}
+
+  .card-meta{font-size:10px;color:#555;margin-bottom:8px;display:flex;gap:12px}
+  .card-meta span{display:flex;align-items:center;gap:3px}
+
+  .card-preview{
+    background:rgba(0,0,0,0.3);border-radius:4px;padding:6px 8px;
+    font-size:11px;line-height:1.6;color:#666;max-height:100px;overflow:hidden;
+    font-family:"Cascadia Code","Fira Code",monospace;
+  }
+  .card-preview .p-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .card-preview .p-line .hl{color:#667eea}
+  .card-preview .p-line .ok{color:#67c23a}
+  .card-preview .p-line .err{color:#f56c6c}
+
+  .empty{grid-column:1/-1;text-align:center;padding:40px;color:#333;font-size:12px}
+
+  .footer{font-size:10px;color:#333;display:flex;justify-content:space-between;align-items:center}
+  .sse-dot{width:5px;height:5px;border-radius:50%;display:inline-block}
+  .sse-dot.ok{background:#67c23a}
+  .sse-dot.err{background:#f56c6c}
+</style>
+</head>
+<body>
+
+<h1>🚀 <span>opencode</span> Fleet <span style="font-size:10px;color:#555;font-weight:400"><span id="countInfo">加载中...</span></span></h1>
+
+<div class="grid" id="grid"></div>
+
+<div class="footer">
+  <span><span class="sse-dot ok" id="sseDot"></span> <span id="sseText">实时</span></span>
+  <span id="footerInfo">点击卡片进入终端</span>
+</div>
+
+<script>
+const GRID = document.getElementById('grid');
+const COUNT = document.getElementById('countInfo');
+const SSE_DOT = document.getElementById('sseDot');
+const SSE_TEXT = document.getElementById('sseText');
+
+function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
+
+function previewHtml(preview){
+  if (!preview || preview.length===0) return '<div class="card-preview"><span style="color:#333">暂无活动</span></div>';
+  return preview.slice(-5).map(l => {
+    let line = esc(l);
+    line = line.replace(/\[(\w+)\]/g,'<span class="hl">[$1]</span>');
+    line = line.replace(/(✓)/g,'<span class="ok">$1</span>');
+    line = line.replace(/(→)/g,'<span class="hl">$1</span>');
+    return '<div class="p-line">'+line+'</div>';
+  }).join('');
+}
+
+function formatUptime(s){
+  if (!s||s<=0) return '';
+  if (s<60) return s+'s';
+  if (s<3600) return Math.floor(s/60)+'m'+(s%60)+'s';
+  const h=Math.floor(s/3600);
+  return h+'h'+Math.floor((s%3600)/60)+'m';
+}
+
+function render(data){
+  const workers = data.workers || [];
+  const master = data.master || {};
+  const masterPrev = data.master_preview || [];
+
+  COUNT.textContent = workers.length + ' 个 worker · ' + workers.filter(w=>w.alive).length + ' 在线';
+
+  const cards = [];
+
+  // Master card
+  cards.push(`<div class="card master" onclick="location='/terminal/master'">
+    <div class="card-header">
+      <div class="card-name"><span class="dot alive"></span>📋 主控 <span class="badge">管理 · dispatch</span></div>
+      <div class="card-actions">
+        <button onclick="event.stopPropagation();fleetStart()">+ 启动</button>
+      </div>
+    </div>
+    <div class="card-meta">
+      <span>📌 ${esc(master.current_task || '闲置中')}</span>
+    </div>
+    ${previewHtml(masterPrev)}
+  </div>`);
+
+  // Worker cards
+  workers.forEach(w => {
+    const alive = w.alive;
+    const lastCalls = (w.tool_calls || []).slice(-3);
+    const preview = lastCalls.map(tc =>
+      `${tc.status==='completed'?'✓':'→'} [${tc.tool}] ${tc.input.split('\n')[0].slice(0,50)}`
+    );
+    cards.push(`<div class="card${alive?'':' dead'}" onclick="location='/terminal/${w.name}'">
+      <div class="card-header">
+        <div class="card-name">
+          <span class="dot ${alive?'alive':'dead'}"></span>
+          ${esc(w.name)}
+          <span class="badge">:${w.port}</span>
+        </div>
+        <div class="card-actions">
+          <button onclick="event.stopPropagation();fleetRestart('${w.name}')">重启</button>
+          <button class="danger" onclick="event.stopPropagation();fleetStop('${w.name}')">停止</button>
+        </div>
+      </div>
+      <div class="card-meta">
+        <span>🟢 ${alive?esc(w.version||'?'):'离线'}</span>
+        <span>⏱ ${alive?formatUptime(w.uptime):'-'}</span>
+        <span>📡 ${(w.sessions||[]).length} 会话</span>
+      </div>
+      ${previewHtml(preview)}
+    </div>`);
+  });
+
+  GRID.innerHTML = cards.join('');
+}
+
+// Workers management
+async function fleetStart(){
+  const name = prompt('输入新 worker 名称 (留空自动分配):');
+  if (name === null) return;
+  try {
+    const r = await fetch('/api/workers/'+(name||'auto')+'/start', {method:'POST'});
+    const d = await r.json();
+    const msg = d.output || d.status;
+    if (name) alert('启动结果: '+msg);
+  } catch(e){ alert('失败: '+e) }
+}
+
+async function fleetStop(name){
+  if (!confirm('确定停止 '+name+' 吗？')) return;
+  try {
+    const r = await fetch('/api/workers/'+name+'/stop', {method:'POST'});
+    const d = await r.json();
+    alert('已停止: '+name);
+  } catch(e){ alert('失败: '+e) }
+}
+
+async function fleetRestart(name){
+  if (!confirm('确定重启 '+name+' 吗？')) return;
+  try {
+    const r = await fetch('/api/workers/'+name+'/restart', {method:'POST'});
+    const d = await r.json();
+    alert('已重启: '+name);
+  } catch(e){ alert('失败: '+e) }
+}
+
+// Live refresh
+async function refresh(){
+  try {
+    const r = await fetch('/api/fleet');
+    const d = await r.json();
+    render(d);
+    SSE_DOT.className = 'sse-dot ok';
+    SSE_TEXT.textContent = '实时';
+  } catch(e){
+    SSE_DOT.className = 'sse-dot err';
+    SSE_TEXT.textContent = '断连';
+  }
+}
+
+(async function(){
+  await refresh();
+  setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>
