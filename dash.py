@@ -26,6 +26,8 @@ SERVER_USERNAME = "opencode"
 PASSWORD_ENV = "OPENCODE_FLEET_PASSWORD"
 HEALTH_TIMEOUT = 3.0
 
+DISPATCH_LOG = LOGS / "dispatch.log"
+
 app = Flask(__name__, template_folder=str(TEMPLATES))
 
 tool_buffer: dict[str, list[dict]] = defaultdict(list)
@@ -315,6 +317,15 @@ def api_worker_logs(name: str):
     lines = content.splitlines()
     return jsonify({"name": name, "lines": lines[-count:]})
 
+@app.route("/api/dispatch/log")
+def api_dispatch_log():
+    if not DISPATCH_LOG.exists():
+        return jsonify({"lines": [], "total": 0})
+    count = request.args.get("lines", 50, type=int)
+    content = DISPATCH_LOG.read_text(encoding="utf-8", errors="replace")
+    all_lines = content.splitlines()
+    return jsonify({"lines": all_lines[-count:], "total": len(all_lines)})
+
 @app.route("/api/events")
 def sse_events():
     def generate():
@@ -333,11 +344,19 @@ def sse_events():
                         activity.append({"name": w["name"], "tail": lines[-3:]})
             with MASTER_ACTIVITY_LOCK:
                 m_acts = list(master_activity)
+
+            # Read dispatch log tail
+            dl_lines = []
+            if DISPATCH_LOG.exists():
+                dl_content = DISPATCH_LOG.read_text(encoding="utf-8", errors="replace")
+                dl_lines = dl_content.splitlines()[-30:]
+
             payload = {
                 "workers": workers,
                 "master": master,
                 "master_activity": m_acts[-30:],
                 "activity": activity,
+                "dispatch_log": dl_lines,
             }
             yield f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
             time.sleep(3)

@@ -110,6 +110,40 @@
   .sse-dot{width:5px;height:5px;border-radius:50%;display:inline-block}
   .sse-dot.ok{background:#67c23a}
   .sse-dot.err{background:#f56c6c}
+
+  /* ---- dispatch log panel ---- */
+  .log-panel{
+    margin-top:10px;border:1px solid rgba(255,255,255,0.04);
+    border-radius:6px;background:#08080f;overflow:hidden;
+  }
+  .log-title{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:4px 10px;font-size:11px;color:#555;
+    border-bottom:1px solid rgba(255,255,255,0.03);
+  }
+  .log-title .lt-label{color:#888;font-weight:600}
+  .log-title .lt-count{color:#444}
+  .log-body{
+    padding:4px 0;max-height:30vh;overflow-y:auto;
+    font-size:11px;line-height:1.6;
+  }
+  .log-body::-webkit-scrollbar{width:4px}
+  .log-body::-webkit-scrollbar-track{background:transparent}
+  .log-body::-webkit-scrollbar-thumb{background:#222;border-radius:2px}
+  .log-body pre{
+    margin:0;padding:0 10px;font-family:"Cascadia Code","Fira Code",monospace;
+    color:#888;white-space:pre-wrap;word-break:break-all;
+  }
+  .log-body .l-line{
+    display:flex;gap:4px;padding:0 10px;
+  }
+  .log-body .l-line .ln{color:#333;user-select:none;width:24px;flex-shrink:0;text-align:right}
+  .log-body .l-line .lt{color:#999}
+  .log-body .l-line.highlight .lt{color:#eee}
+  .log-body .l-line.ses .lt{color:#667eea}
+  .log-body .l-line.ok .lt{color:#67c23a}
+  .log-body .l-line.err .lt{color:#f56c6c}
+  .log-body .l-line.idle .lt{color:#555}
 </style>
 </head>
 <body>
@@ -135,6 +169,16 @@
 <div class="footer">
   <span class="sc auto" id="scrollBadge">▼ 自动滚动</span>
   <span class="sc" id="countBadge">0 条</span>
+</div>
+
+<div class="log-panel">
+  <div class="log-title">
+    <span class="lt-label">📋 终端日志</span>
+    <span class="lt-count" id="logCount">0 行</span>
+  </div>
+  <div class="log-body" id="logBody">
+    <pre>等待数据...</pre>
+  </div>
 </div>
 
 <script>
@@ -164,6 +208,17 @@ function scrollToBottom() {
 // ---- helpers ----
 function esc(s){
   const d=document.createElement('div');d.textContent=s;return d.innerHTML;
+}
+
+function h(l){return esc(l).replace(/\[(\w+)\]/g,'<span style="color:#667eea">[$1]</span>').replace(/(→|✓|─)/g,'<span style="color:#67c23a">$1</span>')}
+
+// ---- dispatch log coloring ----
+function logLineClass(line){
+  if (line.includes('error') || line.includes('fail')) return 'err';
+  if (line.includes('session:') || line.includes('prompt:')) return 'ses';
+  if (line.includes('─')) return 'idle';
+  if (line.includes('✓') || line.includes('summary')) return 'ok';
+  return '';
 }
 
 function ts(s){
@@ -322,6 +377,30 @@ function buildEntries(data){
   return entries;
 }
 
+// ---- dispatch log render ----
+function renderDispatchLog(lines){
+  const BODY = document.getElementById('logBody');
+  const COUNT = document.getElementById('logCount');
+  if (!lines || lines.length === 0) {
+    BODY.innerHTML = '<pre>等待数据...</pre>';
+    COUNT.textContent = '0 行';
+    return;
+  }
+  const startLine = Math.max(0, lines.length - 100);
+  const visible = lines.slice(startLine);
+  COUNT.textContent = `${lines.length} 行`;
+
+  const html = visible.map((l, i) => {
+    const cls = logLineClass(l);
+    return `<div class="l-line${cls ? ' '+cls : ''}"><span class="ln">${startLine + i + 1}</span><span class="lt">${h(l)}</span></div>`;
+  }).join('');
+
+  BODY.innerHTML = html;
+
+  // Auto-scroll log panel
+  if (autoScroll) BODY.scrollTop = BODY.scrollHeight;
+}
+
 // ---- main render ----
 function render(data){
   const workers = data.workers || [];
@@ -341,6 +420,9 @@ function render(data){
 
   COUNT_BADGE.textContent = `${entries.length} 条`;
   scrollToBottom();
+
+  // Dispatch log
+  renderDispatchLog(data.dispatch_log);
 
   // Update header
   const alive = workers.filter(w => w.alive).length;
