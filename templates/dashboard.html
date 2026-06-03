@@ -5,590 +5,308 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>opencode Fleet Dashboard</title>
 <style>
-  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: #0f0f1a; color: #d0d0e0; padding: 20px; min-height: 100vh;
-  }
-  .header {
-    display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px;
-  }
-  .header h1 { font-size: 20px; font-weight: 700; }
-  .header h1 span { color: #667eea; }
-  .header-info { font-size: 12px; color: #888; display: flex; gap: 12px; align-items: center; }
-  .sse-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-  .sse-dot.ok { background: #67c23a; box-shadow: 0 0 4px #67c23a88; }
-  .sse-dot.err { background: #f56c6c; }
-
-  /* ---- master console ---- */
-  .master-panel {
-    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
-    border: 1px solid rgba(102,126,234,0.2);
-    border-radius: 12px; padding: 14px 18px; margin-bottom: 16px;
-  }
-  .master-panel .mp-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-  .master-panel .mp-head h2 { font-size: 14px; font-weight: 700; color: #667eea; }
-  .master-panel .mp-head .mp-badge {
-    font-size: 10px; padding: 1px 8px; border-radius: 8px; background: rgba(102,126,234,0.15); color: #667eea;
-  }
-  .master-panel .mp-task { font-size: 13px; margin-bottom: 6px; display: flex; align-items: center; gap: 6px; }
-  .master-panel .mp-task .label { color: #888; }
-  .master-panel .mp-task .value { color: #e0e0e0; font-weight: 500; }
-  .master-panel .mp-subtasks { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-  .master-panel .mp-subtask {
-    font-size: 11px; padding: 2px 8px; border-radius: 4px;
-    background: rgba(255,255,255,0.05); color: #aaa; border: 1px solid rgba(255,255,255,0.06);
-  }
-  .master-panel .mp-subtask.done { border-color: rgba(103,194,58,0.3); color: #67c23a; }
-  .master-panel .mp-history { font-size: 11px; color: #666; margin-top: 4px; }
-  .master-panel .mp-history-item { display: flex; gap: 6px; padding: 2px 0; }
-  .master-panel .mp-history-item .ts { color: #555; }
-  .master-panel .mp-history-item .txt { color: #888; }
-
-  /* ---- worker grid ---- */
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .card {
-    background: #1a1a2e; border-radius: 10px; border: 1px solid rgba(255,255,255,0.06);
-    transition: border-color .2s; overflow: hidden;
-  }
-  .card.alive { border-color: rgba(102,126,234,0.15); }
-  .card.dead { opacity: 0.5; }
-  .card-header {
-    display: flex; align-items: center; padding: 10px 12px; cursor: pointer;
-    transition: background .15s; user-select: none;
-  }
-  .card-header:hover { background: rgba(255,255,255,0.03); }
-  .card-header .dot { width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; flex-shrink: 0; }
-  .card-header .dot.alive { background: #67c23a; }
-  .card-header .dot.dead { background: #555; }
-  .card-header .name { font-size: 13px; font-weight: 600; flex: 1; }
-  .card-header .port { font-size: 11px; color: #666; margin-right: 8px; }
-  .card-header .badge {
-    font-size: 10px; padding: 0 6px; border-radius: 8px; background: rgba(255,255,255,0.06); color: #888; margin-right: 6px;
-  }
-  .card-header .badge.busy { background: rgba(230,162,60,0.15); color: #e6a23c; }
-  .card-header .badge.idle { background: rgba(103,194,58,0.12); color: #67c23a; }
-  .card-header .expand { font-size: 10px; color: #555; transition: transform .2s; }
-  .card-header .expand.open { transform: rotate(90deg); }
-
-  .card-body { border-top: 1px solid rgba(255,255,255,0.04); display: none; }
-  .card-body.open { display: block; }
-
-  .card-stats {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; padding: 8px 12px;
-    font-size: 11px; background: rgba(0,0,0,0.15);
-  }
-  .card-stats dt { color: #666; }
-  .card-stats dd { color: #aaa; font-weight: 500; }
-
-  .card-tools { padding: 6px; max-height: 400px; overflow-y: auto; }
-  .card-tools::-webkit-scrollbar { width: 4px; }
-  .card-tools::-webkit-scrollbar-track { background: transparent; }
-  .card-tools::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
-  .card-empty { padding: 20px; text-align: center; color: #444; font-size: 11px; }
-  .card-actions { padding: 8px 12px; border-top: 1px solid rgba(255,255,255,0.04); display: flex; gap: 6px; }
-
-  .tool-item {
-    background: rgba(0,0,0,0.2); border-radius: 6px; margin-bottom: 4px;
-    border: 1px solid rgba(255,255,255,0.03); overflow: hidden;
-  }
-  .tool-item.running { border-color: rgba(102,126,234,0.3); }
-  .tool-item.completed { border-color: rgba(103,194,58,0.12); }
-  .tool-header {
-    display: flex; align-items: center; gap: 6px; padding: 5px 8px;
-    font-size: 11px; font-family: "Cascadia Code", "Fira Code", monospace;
-  }
-  .tool-icon { font-size: 12px; width: 18px; text-align: center; }
-  .tool-name { font-weight: 600; color: #667eea; }
-  .tool-file { color: #888; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tool-status { font-size: 10px; padding: 0 6px; border-radius: 4px; }
-  .tool-status.pending { color: #888; }
-  .tool-status.running { color: #e6a23c; background: rgba(230,162,60,0.1); }
-  .tool-status.completed { color: #67c23a; background: rgba(103,194,58,0.08); }
-  .tool-body { display: none; }
-  .tool-body.open { display: block; }
-  .tool-body pre {
-    margin: 0; padding: 6px 10px; font-size: 11px; line-height: 1.5;
-    font-family: "Cascadia Code", "Fira Code", monospace;
-    background: rgba(0,0,0,0.25); color: #aaa; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
-    border-top: 1px solid rgba(255,255,255,0.03);
-  }
-  .tool-body pre .added { color: #67c23a; }
-  .tool-body pre .removed { color: #f56c6c; }
-  .tool-body pre .path-highlight { color: #e6a23c; font-weight: 600; }
-  .tool-body .tool-output {
-    padding: 6px 10px; font-size: 11px; line-height: 1.5;
-    font-family: "Cascadia Code", "Fira Code", monospace;
-    background: rgba(0,0,0,0.25); color: #888;
-    border-top: 1px solid rgba(255,255,255,0.03); white-space: pre-wrap; word-break: break-all;
-    max-height: 200px; overflow-y: auto;
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Cascadia Code","Fira Code","Consolas","微软雅黑",monospace;
+    background:#0c0c18;color:#c0c0d0;padding:12px;min-height:100vh;
+    font-size:13px;
   }
 
-  .log-panel {
-    background: #0a0a14; border: 1px solid rgba(255,255,255,0.06);
-    border-radius: 10px; padding: 10px; max-height: 250px; overflow-y: auto;
-    font-family: "Cascadia Code", "Fira Code", monospace; font-size: 11px; line-height: 1.6;
+  .header{
+    display:flex;align-items:center;justify-content:space-between;
+    margin-bottom:10px;padding:0 4px;
   }
-  .log-panel::-webkit-scrollbar { width: 4px; }
-  .log-panel::-webkit-scrollbar-track { background: transparent; }
-  .log-panel::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
-  .log-line { display: flex; gap: 6px; }
-  .log-line .ts { color: #444; flex-shrink: 0; }
-  .log-line .wt { color: #667eea; font-weight: 600; flex-shrink: 0; }
-  .log-line .msg { color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .log-empty { color: #444; font-style: italic; padding: 8px 0; }
+  .header h1{font-size:15px;font-weight:700;color:#eee}
+  .header h1 span{color:#667eea}
+  .header-info{display:flex;align-items:center;gap:10px;font-size:11px;color:#666}
 
-  .section-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; color: #888; display: flex; align-items: center; gap: 8px; }
+  .pills{display:flex;gap:4px}
+  .pill{
+    display:flex;align-items:center;gap:4px;
+    padding:2px 8px;border-radius:4px;font-size:10px;
+  }
+  .pill .dot{width:5px;height:5px;border-radius:50%;display:inline-block}
+  .pill .dot.alive{background:#67c23a}
+  .pill .dot.dead{background:#444}
+  .pill .name{color:#888;font-weight:600}
+  .pill .extra{color:#555}
 
-  .btn {
-    padding: 3px 10px; border-radius: 5px; border: none; font-size: 10px;
-    cursor: pointer; transition: all .15s;
+  .terminal{
+    background:#08080f;border:1px solid rgba(255,255,255,0.04);
+    border-radius:6px;padding:2px 0;min-height:60vh;max-height:75vh;
+    overflow-y:auto;font-size:12px;line-height:1.7;
   }
-  .btn:hover { filter: brightness(1.2); }
-  .btn:active { transform: scale(0.95); }
-  .btn-danger { background: rgba(245,108,108,0.15); color: #f56c6c; }
-  .btn-danger:hover { background: rgba(245,108,108,0.3); }
-  .btn-log { background: rgba(255,255,255,0.06); color: #888; }
-  .btn-log:hover { background: rgba(255,255,255,0.12); color: #ccc; }
+  .terminal::-webkit-scrollbar{width:4px}
+  .terminal::-webkit-scrollbar-track{background:transparent}
+  .terminal::-webkit-scrollbar-thumb{background:#222;border-radius:2px}
+  .terminal::-webkit-scrollbar-thumb:hover{background:#333}
 
-  .modal-overlay {
-    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6);
-    z-index: 100; align-items: center; justify-content: center;
+  .t-line{
+    display:flex;gap:6px;align-items:flex-start;padding:1px 10px;
+    cursor:pointer;transition:background .1s;
   }
-  .modal-overlay.active { display: flex; }
-  .modal {
-    background: #1a1a2e; border-radius: 12px; padding: 16px;
-    width: 90%; max-width: 750px; max-height: 80vh; overflow-y: auto;
-    border: 1px solid rgba(255,255,255,0.06);
-  }
-  .modal h2 { font-size: 14px; margin-bottom: 8px; }
-  .modal-close { float: right; background: none; border: none; color: #666; font-size: 18px; cursor: pointer; }
-  .modal-close:hover { color: #e0e0e0; }
-  .modal .log-panel { max-height: 60vh; }
+  .t-line:hover{background:rgba(255,255,255,0.02)}
 
-  /* ---- tabs ---- */
-  .tabs { display: flex; gap: 4px; margin-bottom: 16px; }
-  .tab {
-    padding: 6px 16px; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px;
-    background: rgba(255,255,255,0.03); color: #888; font-size: 12px; cursor: pointer;
-    transition: all .15s;
-  }
-  .tab:hover { background: rgba(255,255,255,0.06); color: #ccc; }
-  .tab.active { background: rgba(102,126,234,0.15); border-color: rgba(102,126,234,0.3); color: #667eea; font-weight: 600; }
-  .tab-content { display: none; }
-  .tab-content.active { display: block; }
+  .t-ts{color:#333;flex-shrink:0;width:36px}
+  .t-src{font-weight:700;flex-shrink:0;width:38px}
+  .t-src.主控{color:#667eea}
+  .t-src.gamma{color:#67c23a}
+  .t-src.alpha{color:#e6a23c}
+  .t-src.beta{color:#f56c6c}
 
-  /* ---- terminal view ---- */
-  .terminal-filter {
-    display: flex; align-items: center; gap: 6px; margin-bottom: 10px; flex-wrap: wrap;
-  }
-  .terminal-filter-label { font-size: 11px; color: #666; }
-  .tf-btn {
-    padding: 2px 10px; border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;
-    background: transparent; color: #888; font-size: 11px; cursor: pointer; transition: all .15s;
-  }
-  .tf-btn:hover { background: rgba(255,255,255,0.06); }
-  .tf-btn.active { background: rgba(102,126,234,0.15); border-color: rgba(102,126,234,0.3); color: #667eea; }
-  .terminal-count { font-size: 11px; color: #555; margin-left: auto; }
-  .terminal-panel {
-    background: #0a0a14; border: 1px solid rgba(255,255,255,0.06); border-radius: 10px;
-    padding: 8px; max-height: 65vh; overflow-y: auto;
-    font-family: "Cascadia Code", "Fira Code", monospace; font-size: 11px; line-height: 1.6;
-  }
-  .terminal-panel::-webkit-scrollbar { width: 4px; }
-  .terminal-panel::-webkit-scrollbar-track { background: transparent; }
-  .terminal-panel::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
+  .t-arrow{color:#444;flex-shrink:0;width:14px;text-align:center}
+  .t-arrow.s{color:#667eea}
+  .t-arrow.d{color:#888}
+  .t-arrow.ok{color:#67c23a}
 
-  .t-line {
-    padding: 3px 6px; border-radius: 3px; cursor: pointer;
-    display: flex; gap: 8px; align-items: flex-start;
-    transition: background .1s;
-  }
-  .t-line:hover { background: rgba(255,255,255,0.03); }
-  .t-line .tts { color: #444; flex-shrink: 0; width: 42px; }
-  .t-line .tsrc { font-weight: 600; flex-shrink: 0; width: 44px; }
-  .t-line .tsrc.master { color: #667eea; }
-  .t-line .tsrc.gamma { color: #67c23a; }
-  .t-line .tsrc.alpha { color: #e6a23c; }
-  .t-line .tsrc.beta { color: #f56c6c; }
-  .t-line .ticon { flex-shrink: 0; width: 18px; text-align: center; }
-  .t-line .ttext { color: #aaa; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .t-line .ttext .tk { color: #667eea; font-weight: 600; }
-  .t-line .ttext .tf { color: #e6a23c; }
-  .t-line .ttext .tv { color: #67c23a; }
-  .t-line.active { background: rgba(102,126,234,0.08); }
+  .t-body{color:#aaa;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .t-body .hl{color:#667eea;font-weight:600}
+  .t-body .fl{color:#e6a23c}
+  .t-body .ok{color:#67c23a}
 
-  .t-detail {
-    display: none; margin: 0 0 4px 104px; padding: 6px 10px;
-    background: rgba(0,0,0,0.3); border-radius: 6px; border: 1px solid rgba(255,255,255,0.04);
+  .t-detail{
+    display:none;margin:0 0 2px 104px;padding:6px 10px;
+    background:rgba(0,0,0,0.3);border-radius:4px;
+    border:1px solid rgba(255,255,255,0.03);
   }
-  .t-detail.open { display: block; }
-  .t-detail pre {
-    margin: 0; padding: 0; font-size: 11px; line-height: 1.5;
-    font-family: "Cascadia Code", "Fira Code", monospace;
-    color: #888; white-space: pre-wrap; word-break: break-all;
+  .t-detail.open{display:block}
+  .t-detail pre{
+    margin:0;padding:0;font-size:11px;line-height:1.5;
+    font-family:"Cascadia Code","Fira Code",monospace;
+    color:#888;white-space:pre-wrap;word-break:break-all;
   }
-  .t-detail pre .added { color: #67c23a; }
-  .t-detail pre .removed { color: #f56c6c; }
-  .t-sep { border: none; border-top: 1px solid rgba(255,255,255,0.03); margin: 4px 0; }
+  .t-detail pre .add{color:#67c23a}
+  .t-detail pre .del{color:#f56c6c}
+  .t-detail .t-out{
+    padding:4px 0 0;font-size:11px;color:#666;
+    border-top:1px solid rgba(255,255,255,0.03);margin-top:4px;
+  }
+
+  .t-sep{
+    border:none;border-top:1px solid rgba(255,255,255,0.03);margin:2px 10px;
+  }
+
+  .t-info{
+    padding:1px 10px;font-size:11px;color:#555;
+    display:flex;gap:6px;align-items:center;
+  }
+  .t-info .i-icon{color:#444}
+  .t-info .i-text{color:#555}
+
+  .empty{
+    padding:30px;text-align:center;color:#333;font-size:12px;
+  }
+
+  .footer{
+    display:flex;align-items:center;justify-content:space-between;
+    margin-top:8px;font-size:10px;color:#333;padding:0 4px;
+  }
+  .footer .sc{
+    background:rgba(255,255,255,0.03);padding:1px 6px;border-radius:3px;color:#555;
+  }
+  .footer .sc.auto{color:#67c23a}
+
+  .sse-status{display:flex;align-items:center;gap:4px;font-size:10px}
+  .sse-dot{width:5px;height:5px;border-radius:50%;display:inline-block}
+  .sse-dot.ok{background:#67c23a}
+  .sse-dot.err{background:#f56c6c}
 </style>
 </head>
 <body>
 
 <div class="header">
-  <div>
-    <h1>🚀 <span>opencode</span> Fleet Dashboard</h1>
+  <div style="display:flex;align-items:center;gap:10px">
+    <h1>🚀 <span>opencode</span> Fleet</h1>
+    <div class="pills" id="pills"></div>
   </div>
   <div class="header-info">
-    <span class="sse-dot ok" id="sseDot"></span>
-    <span id="sseText">已连接</span>
     <span id="headerInfo">加载中...</span>
+    <span class="sse-status">
+      <span class="sse-dot ok" id="sseDot"></span>
+      <span id="sseText">已连接</span>
+    </span>
   </div>
 </div>
 
-<!-- Tab Navigation -->
-<div class="tabs" id="tabs">
-  <button class="tab active" data-tab="master">🎯 主控台</button>
-  <button class="tab" data-tab="workers">🔧 Worker</button>
-  <button class="tab" data-tab="terminal">📺 终端视图</button>
-  <button class="tab" data-tab="logs">📋 日志</button>
+<div class="terminal" id="terminal">
+  <div class="empty">等待数据...</div>
 </div>
 
-<!-- Tab: 主控台 -->
-<div class="tab-content active" id="tab-master">
-  <div class="master-panel" id="masterPanel">
-    <div class="mp-head">
-      <span style="font-size:16px">🎯</span>
-      <h2>主控台</h2>
-      <span class="mp-badge" id="masterBadge">就绪</span>
-    </div>
-    <div class="mp-task">
-      <span class="label">当前任务:</span>
-      <span class="value" id="mCurrentTask">-</span>
-    </div>
-    <div class="mp-subtasks" id="mSubtasks"></div>
-    <div class="mp-history" id="mHistory"></div>
-  </div>
-
-  <div class="section-title" style="margin-top:12px">主控活动 <span style="font-size:11px;color:#555;font-weight:400" id="masterActCount"></span></div>
-  <div id="masterActivityContainer">
-    <div class="log-empty">暂无主控活动</div>
-  </div>
-</div>
-
-<!-- Tab: Worker -->
-<div class="tab-content" id="tab-workers">
-  <div class="grid" id="workerGrid"></div>
-</div>
-
-<!-- Tab: 终端视图 -->
-<div class="tab-content" id="tab-terminal">
-  <div class="terminal-filter">
-    <span class="terminal-filter-label">筛选:</span>
-    <button class="tf-btn active" data-filter="all">全部</button>
-    <button class="tf-btn" data-filter="master">主控</button>
-    <button class="tf-btn" data-filter="gamma">gamma</button>
-    <button class="tf-btn" data-filter="alpha">alpha</button>
-    <button class="tf-btn" data-filter="beta">beta</button>
-    <span class="terminal-count" id="terminalCount">0 条</span>
-  </div>
-  <div class="terminal-panel" id="terminalPanel">
-    <div class="log-empty">等待数据...</div>
-  </div>
-</div>
-
-<!-- Tab: 日志 -->
-<div class="tab-content" id="tab-logs">
-  <div class="section-title">📋 实时活动日志</div>
-  <div class="log-panel" id="logPanel">
-    <div class="log-empty">等待数据...</div>
-  </div>
-</div>
-
-<!-- Log Modal -->
-<div class="modal-overlay" id="logModal">
-  <div class="modal">
-    <button class="modal-close" onclick="closeLogModal()">✕</button>
-    <h2 id="modalTitle">日志</h2>
-    <div class="log-panel" id="modalLogPanel"><div class="log-empty">加载中...</div></div>
-    <div id="loadMore" class="load-more" style="font-size:11px;color:#555;text-align:center;padding:6px"></div>
-  </div>
+<div class="footer">
+  <span class="sc auto" id="scrollBadge">▼ 自动滚动</span>
+  <span class="sc" id="countBadge">0 条</span>
 </div>
 
 <script>
-const WORKER_GRID = document.getElementById('workerGrid');
-const LOG_PANEL = document.getElementById('logPanel');
+const TERMINAL = document.getElementById('terminal');
 const HEADER_INFO = document.getElementById('headerInfo');
 const SSE_TEXT = document.getElementById('sseText');
 const SSE_DOT = document.getElementById('sseDot');
+const COUNT_BADGE = document.getElementById('countBadge');
+const SCROLL_BADGE = document.getElementById('scrollBadge');
+const PILLS = document.getElementById('pills');
 
-const MASTER = {
-  taskEl: document.getElementById('mCurrentTask'),
-  subtasksEl: document.getElementById('mSubtasks'),
-  historyEl: document.getElementById('mHistory'),
-  badgeEl: document.getElementById('masterBadge'),
-};
+let autoScroll = true;
+let allEntries = [];
 
-const TERMINAL_PANEL = document.getElementById('terminalPanel');
-const TERMINAL_COUNT = document.getElementById('terminalCount');
-
-const TOOL_ICONS = {
-  read: '📖', edit: '✏️', bash: '💻', todowrite: '✅', search: '🔍',
-  question: '❓', think: '🤔', task: '🧩',
-};
-const TOOL_DEFAULT_ICON = '🔧';
-
-let currentFilter = 'all';
-
-function fmtUptime(s) {
-  if (s <= 0) return '-';
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${sec}s`;
-  return `${sec}s`;
-}
-
-function escHtml(s) {
-  const d = document.createElement('div');
-  d.textContent = s;
-  return d.innerHTML;
-}
-
-function toolIcon(tool) { return TOOL_ICONS[tool] || TOOL_DEFAULT_ICON; }
-
-// ---- Tab switching ----
-document.querySelectorAll('.tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
-    tab.classList.add('active');
-    const content = document.getElementById('tab-' + tab.dataset.tab);
-    if (content) content.classList.add('active');
-  });
+// ---- auto-scroll ----
+TERMINAL.addEventListener('scroll', () => {
+  const atBottom = TERMINAL.scrollHeight - TERMINAL.scrollTop - TERMINAL.clientHeight < 40;
+  autoScroll = atBottom;
+  SCROLL_BADGE.textContent = atBottom ? '▼ 自动滚动' : '▲ 暂停滚动';
+  SCROLL_BADGE.className = 'sc' + (atBottom ? ' auto' : '');
 });
 
-// ---- Terminal filter ----
-document.querySelectorAll('.tf-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    currentFilter = btn.dataset.filter;
-    renderTerminalView();
-  });
-});
-
-// ---- Tool display (reusable) ----
-function toolDisplay(tc) {
-  const icon = toolIcon(tc.tool);
-  const status = tc.status || 'pending';
-  let fileLabel = '';
-  let inputPreview = tc.input || '';
-  if (tc.tool === 'read') {
-    fileLabel = inputPreview.split('\n')[0].trim() || inputPreview.slice(0, 80);
-    if (fileLabel.length > 60) fileLabel = fileLabel.slice(0,60) + '...';
-  } else if (tc.tool === 'edit') {
-    const lines = inputPreview.split('\n');
-    fileLabel = lines[0] || '';
-    if (fileLabel.length > 60) fileLabel = fileLabel.slice(0,60) + '...';
-  } else if (tc.tool === 'bash') {
-    fileLabel = inputPreview.split('\n')[0].slice(0, 60);
-  }
-
-  const bodyId = `tb-${tc.id || Math.random().toString(36).slice(2,10)}`;
-
-  let inputHtml = '';
-  if (tc.input) {
-    if (tc.tool === 'edit') {
-      inputHtml = `<pre>${inputPreview.split('\n').map(l => {
-        if (l.startsWith('+')) return `<span class="added">${escHtml(l)}</span>`;
-        if (l.startsWith('-')) return `<span class="removed">${escHtml(l)}</span>`;
-        return escHtml(l);
-      }).join('\n')}</pre>`;
-    } else {
-      inputHtml = `<pre>${escHtml(inputPreview.slice(0,3000))}</pre>`;
-    }
-  }
-
-  let outputHtml = '';
-  if (tc.output) {
-    outputHtml = `<div class="tool-output">${escHtml(tc.output.slice(0,2000))}</div>`;
-  }
-
-  return `<div class="tool-item ${status}" onclick="toggleToolBody('${bodyId}')">
-    <div class="tool-header">
-      <span class="tool-icon">${icon}</span>
-      <span class="tool-name">${tc.tool}</span>
-      ${fileLabel ? `<span class="tool-file">${escHtml(fileLabel)}</span>` : ''}
-      <span class="tool-status ${status}">${status}</span>
-    </div>
-    <div class="tool-body" id="${bodyId}">
-      ${inputHtml}${outputHtml}
-    </div>
-  </div>`;
+function scrollToBottom() {
+  if (autoScroll) TERMINAL.scrollTop = TERMINAL.scrollHeight;
 }
 
-function toggleToolBody(id) {
-  const el = document.getElementById(id);
-  if (el) el.classList.toggle('open');
+// ---- helpers ----
+function esc(s){
+  const d=document.createElement('div');d.textContent=s;return d.innerHTML;
 }
 
-// ---- Worker card ----
-function workerCard(w) {
-  const alive = w.alive;
-  const sesCount = w.sessions ? w.sessions.length : 0;
-  const busy = w.tool_calls && w.tool_calls.some(t => t.status === 'running' || t.status === 'pending');
-  const tools = (w.tool_calls || []).slice().reverse();
-  const cardId = `wc-${w.name}`;
+function ts(s){
+  if (!s) return '';
+  const t = s.toString();
+  return t.length >= 19 ? t.slice(11,19) : t;
+}
 
-  return `<div class="card ${alive ? 'alive' : 'dead'}" id="${cardId}">
-    <div class="card-header" onclick="toggleCard('${cardId}')">
+// ---- pills ----
+function renderPills(workers){
+  PILLS.innerHTML = workers.map(w => {
+    const alive = w.alive;
+    const tools = (w.tool_calls || []).length;
+    return `<span class="pill">
       <span class="dot ${alive ? 'alive' : 'dead'}"></span>
       <span class="name">${w.name}</span>
-      <span class="port">:${w.port}</span>
-      ${busy ? '<span class="badge busy">运行中</span>' : sesCount > 0 ? '<span class="badge idle">空闲</span>' : ''}
-      <span class="expand" id="${cardId}-expand">▶</span>
-    </div>
-    <div class="card-stats">
-      <dt>PID</dt><dd>${w.pid || '-'}</dd>
-      <dt>版本</dt><dd>${w.version}</dd>
-      <dt>运行时长</dt><dd>${fmtUptime(w.uptime)}</dd>
-      <dt>工具调用</dt><dd>${tools.length}</dd>
-    </div>
-    <div class="card-body" id="${cardId}-body">
-      <div class="card-tools">
-        ${tools.length === 0 ? '<div class="card-empty">暂无工具调用记录</div>' : tools.slice(0, 50).map(toolDisplay).join('')}
-      </div>
-    </div>
-    <div class="card-actions">
-      ${alive && !busy ? `<button class="btn btn-danger" onclick="event.stopPropagation();stopWorker('${w.name}')">停止</button>` : ''}
-      <button class="btn btn-log" onclick="event.stopPropagation();showLogs('${w.name}')">日志</button>
-    </div>
-  </div>`;
-}
-
-function toggleCard(cardId) {
-  const body = document.getElementById(cardId + '-body');
-  const expand = document.getElementById(cardId + '-expand');
-  if (body && expand) {
-    body.classList.toggle('open');
-    expand.classList.toggle('open');
-  }
-}
-
-// ---- Master rendering ----
-function renderMaster(m) {
-  if (!m) return;
-  MASTER.taskEl.textContent = m.current_task || '-';
-  MASTER.badgeEl.textContent = m.current_task ? '执行中' : '就绪';
-  MASTER.subtasksEl.innerHTML = (m.subtasks || []).map(s =>
-    `<span class="mp-subtask">${escHtml(s)}</span>`
-  ).join('') || '';
-  const history = m.history || [];
-  const dispatched = m.dispatched || [];
-  const combined = [...history];
-  if (dispatched.length > 0 && !combined.some(h => h.task === dispatched[0])) {
-    dispatched.forEach(d => {
-      if (typeof d === 'string') combined.push({ task: d, ts: '' });
-    });
-  }
-  MASTER.historyEl.innerHTML = combined.length === 0 ? ''
-    : combined.slice(-8).reverse().map(h => {
-        const txt = h.task || h || '';
-        const ts = h.ts || h.timestamp || '';
-        return `<div class="mp-history-item"><span class="ts">${escHtml(ts.toString().slice(11,19))}</span><span class="txt">${escHtml(txt)}</span></div>`;
-      }).join('');
-}
-
-// ---- Master activity view ----
-function renderMasterActivity(acts) {
-  const container = document.getElementById('masterActivityContainer');
-  const countEl = document.getElementById('masterActCount');
-  if (!acts || acts.length === 0) {
-    container.innerHTML = '<div class="log-empty">暂无主控活动</div>';
-    countEl.textContent = '';
-    return;
-  }
-  countEl.textContent = `(${acts.length} 个)`;
-  container.innerHTML = acts.slice().reverse().map(tc => toolDisplay(tc)).join('');
-}
-
-// ---- Terminal view ----
-function renderTerminalView() {
-  if (!TERMINAL_PANEL || !window._allTimeline) {
-    TERMINAL_PANEL.innerHTML = '<div class="log-empty">等待数据...</div>';
-    return;
-  }
-  const all = window._allTimeline;
-  const filtered = currentFilter === 'all' ? all : all.filter(e => e.source === currentFilter);
-  TERMINAL_COUNT.textContent = `${filtered.length} 条`;
-
-  if (filtered.length === 0) {
-    TERMINAL_PANEL.innerHTML = '<div class="log-empty">无匹配条目</div>';
-    return;
-  }
-
-  TERMINAL_PANEL.innerHTML = filtered.map((e, i) => {
-    const detailId = `td-${e.id || i}`;
-    const ts = (e.ts || '').toString().slice(11, 19);
-    const icon = toolIcon(e.tool);
-    let text;
-    if (e.tool === 'read') {
-      text = `<span class="tk">read</span> <span class="tf">${escHtml((e.input||'').split('\n')[0] || '')}</span>`;
-    } else if (e.tool === 'edit') {
-      text = `<span class="tk">edit</span> <span class="tf">${escHtml((e.input||'').split('\n')[0] || '')}</span>`;
-    } else if (e.tool === 'bash') {
-      text = `<span class="tk">bash</span> <span class="tv">${escHtml((e.input||'').split('\n')[0].slice(0,60))}</span>`;
-    } else if (e.tool === 'dispatch') {
-      text = `<span class="tk">dispatch</span> <span class="tf">${escHtml((e.output||e.input||'').slice(0,60))}</span>`;
-    } else if (e.tool === 'report') {
-      text = `<span>${escHtml((e.output||e.input||'').slice(0,60))}</span>`;
-    } else {
-      text = `<span class="tk">${e.tool}</span> ${escHtml((e.input||'').slice(0,60))}`;
-    }
-    const status = e.status || '';
-    const statusText = status === 'running' ? ' ⏳' : status === 'completed' ? '' : ` ${status}`;
-
-    let detailHtml = '';
-    if (e.input || e.output) {
-      let inpSection = '';
-      if (e.input) {
-        if (e.tool === 'edit') {
-          inpSection = `<pre>${e.input.split('\n').map(l => {
-            if (l.startsWith('+')) return `<span class="added">${escHtml(l)}</span>`;
-            if (l.startsWith('-')) return `<span class="removed">${escHtml(l)}</span>`;
-            return escHtml(l);
-          }).join('\n')}</pre>`;
-        } else {
-          inpSection = `<pre>${escHtml(e.input.slice(0,3000))}</pre>`;
-        }
-      }
-      const outSection = e.output ? `<div class="tool-output">${escHtml(e.output.slice(0,2000))}</div>` : '';
-      if (inpSection || outSection) {
-        detailHtml = `<div class="t-detail" id="${detailId}">${inpSection}${outSection}</div>`;
-      }
-    }
-
-    const sep = i > 0 ? '<hr class="t-sep">' : '';
-    return `${sep}<div class="t-line" onclick="toggleTerminalDetail('${detailId}')">
-      <span class="tts">${ts}</span>
-      <span class="tsrc ${e.source}">${e.source}</span>
-      <span class="ticon">${icon}</span>
-      <span class="ttext">${text}${statusText}</span>
-    </div>${detailHtml}`;
+      <span class="extra">:${w.port} ${alive ? tools + '次' : '离线'}</span>
+    </span>`;
   }).join('');
 }
 
-function toggleTerminalDetail(id) {
-  const el = document.getElementById(id);
-  if (el) el.classList.toggle('open');
+// ---- terminal lines ----
+function entryHtml(e, i){
+  const t = ts(e.ts);
+  const src = e.source || '?';
+  const tool = e.tool || '';
+  const input = e.input || '';
+  const output = e.output || '';
+  const status = e.status || 'completed';
+  const id = `de-${e.id || (''+Math.random()).slice(2,10)}`;
+
+  // arrow
+  let arrow = '→';
+  let arrowCls = 's';
+  if (status === 'completed') { arrow = '✓'; arrowCls = 'ok'; }
+  else if (status === 'running') { arrow = '→'; arrowCls = 's'; }
+  else if (tool === 'dispatch' || tool === 'summary') { arrow = '─'; arrowCls = 'd'; }
+  else if (tool === 'separator') { arrow = '─'; arrowCls = 'd'; }
+
+  // body text
+  let body = '';
+  let hasDetail = false;
+
+  if (tool === 'read') {
+    body = `<span class="hl">读取</span> <span class="fl">${esc(input.split('\n')[0] || input.slice(0,60))}</span>`;
+    hasDetail = !!input;
+  } else if (tool === 'edit') {
+    const f = (input||'').split('\n')[0] || '';
+    body = `<span class="hl">编辑</span> <span class="fl">${esc(f)}</span>`;
+    hasDetail = !!input;
+  } else if (tool === 'bash') {
+    body = `<span class="hl">命令</span> ${esc((input||'').split('\n')[0].slice(0,60))}`;
+    hasDetail = !!(input || output);
+  } else if (tool === 'dispatch') {
+    body = `派发 → ${esc((output||input||'').slice(0,60))}`;
+  } else if (tool === 'summary') {
+    body = `<span class="ok">${esc((input||output||'').slice(0,80))}</span>`;
+  } else if (tool === 'thinking') {
+    body = `🤔 ${esc(input.slice(0,60))}`;
+  } else if (tool === 'search') {
+    body = `<span class="hl">搜索</span> ${esc(input.slice(0,60))}`;
+  } else if (tool === 'todowrite') {
+    body = `<span class="hl">任务</span> ${esc(input.slice(0,60))}`;
+  } else if (tool === 'question') {
+    body = `❓ ${esc(input.slice(0,60))}`;
+  } else if (tool === 'separator') {
+    // separator line
+    let sepText = input || '';
+    return `<hr class="t-sep"><div class="t-info">
+      <span class="i-icon">${sepText ? '' : '─'.repeat(20)}</span>
+      <span class="i-text">${esc(sepText)}</span>
+    </div>`;
+  } else {
+    body = `<span class="hl">${esc(tool)}</span> ${esc(input.slice(0,60))}`;
+    hasDetail = !!(input || output);
+  }
+
+  // detail
+  let detailHtml = '';
+  if (hasDetail) {
+    let inpSection = '';
+    if (input) {
+      if (tool === 'edit') {
+        inpSection = `<pre>${input.split('\n').map(l => {
+          if (l.startsWith('+')) return `<span class="add">${esc(l)}</span>`;
+          if (l.startsWith('-')) return `<span class="del">${esc(l)}</span>`;
+          return esc(l);
+        }).join('\n')}</pre>`;
+      } else {
+        inpSection = `<pre>${esc(input.slice(0,5000))}</pre>`;
+      }
+    }
+    let outSection = '';
+    if (output) {
+      outSection = `<div class="t-out">${esc(output.slice(0,3000))}</div>`;
+    }
+    if (inpSection || outSection) {
+      detailHtml = `<div class="t-detail" id="${id}">${inpSection}${outSection}</div>`;
+    }
+  }
+
+  const sep = i > 0 ? '<hr class="t-sep">' : '';
+  return `${sep}<div class="t-line" onclick="td('${id}')">
+    <span class="t-ts">${t}</span>
+    <span class="t-src ${src}">${src}</span>
+    <span class="t-arrow ${arrowCls}">${arrow}</span>
+    <span class="t-body">${body}</span>
+  </div>${detailHtml}`;
 }
 
-// ---- Build timeline ----
-function buildTimeline(data) {
+function td(id){
+  const el = document.getElementById(id);
+  if (el) { el.classList.toggle('open'); }
+}
+
+// ---- build entries from SSE data ----
+function buildEntries(data){
   const workers = data.workers || [];
   const masterActs = data.master_activity || [];
+  const masterStatus = data.master;
 
   const entries = [];
+
+  // Master status as header
+  if (masterStatus && masterStatus.current_task) {
+    entries.push({
+      source: '主控', tool: 'separator',
+      input: `当前任务: ${masterStatus.current_task}`,
+      ts: masterStatus.updated_at || '',
+    });
+    (masterStatus.subtasks || []).forEach((s, i) => {
+      entries.push({
+        source: '主控', tool: 'thinking',
+        input: `  ${i+1}. ${s}`,
+        ts: masterStatus.updated_at || '',
+      });
+    });
+  }
+
+  // Master activity
+  masterActs.forEach(ma => {
+    entries.push({ source: '主控', ...ma });
+  });
 
   // Worker tool calls
   workers.forEach(w => {
@@ -597,113 +315,72 @@ function buildTimeline(data) {
     });
   });
 
-  // Master activity
-  masterActs.forEach(ma => {
-    entries.push(ma);
-  });
-
-  // Sort by timestamp
+  // Sort by time
   entries.sort((a, b) => (a.ts || '').localeCompare(b.ts || ''));
 
-  window._allTimeline = entries;
-  renderTerminalView();
+  allEntries = entries;
+  return entries;
 }
 
-// ---- Activity log line ----
-function activityLine(a) {
-  const lines = a.tail || [];
-  return lines.map(l => {
-    const ts = l.slice(0, 19);
-    const rest = l.slice(19);
-    return `<div class="log-line"><span class="ts">${escHtml(ts)}</span><span class="wt">[${a.name}]</span><span class="msg">${escHtml(rest)}</span></div>`;
-  }).join('');
-}
-
-// ---- Main render ----
-function render(data) {
+// ---- main render ----
+function render(data){
   const workers = data.workers || [];
-  WORKER_GRID.innerHTML = workers.map(workerCard).join('')
-    || '<div style="color:#444;grid-column:1/-1;text-align:center;padding:30px;font-size:12px">暂无 worker，运行 <code style="background:rgba(255,255,255,0.06);padding:2px 6px;border-radius:4px">python fleet.py start</code> 启动</div>';
+  renderPills(workers);
 
-  renderMaster(data.master);
-  renderMasterActivity(data.master_activity);
+  const entries = buildEntries(data);
 
-  const activity = data.activity || [];
-  LOG_PANEL.innerHTML = activity.length
-    ? activity.map(activityLine).join('')
-    : '<div class="log-empty">无近期活动</div>';
-  LOG_PANEL.scrollTop = LOG_PANEL.scrollHeight;
+  if (entries.length === 0) {
+    if (!TERMINAL.querySelector('.empty')) {
+      TERMINAL.innerHTML = '<div class="empty">暂无活动，等待数据...</div>';
+    }
+    COUNT_BADGE.textContent = '0 条';
+    return;
+  }
 
-  buildTimeline(data);
+  TERMINAL.innerHTML = entries.map((e, i) => entryHtml(e, i)).join('');
 
+  COUNT_BADGE.textContent = `${entries.length} 条`;
+  scrollToBottom();
+
+  // Update header
   const alive = workers.filter(w => w.alive).length;
-  const busy = workers.filter(w => w.tool_calls && w.tool_calls.some(t => t.status === 'running' || t.status === 'pending'));
-  HEADER_INFO.textContent = `${workers.length} worker · ${alive} 在线 · ${busy.length} 运行中`;
+  const running = workers.filter(w =>
+    w.tool_calls && w.tool_calls.some(t => t.status === 'running')
+  ).length;
+  HEADER_INFO.textContent = `${workers.length} 个 worker · ${alive} 在线 · ${running} 执行中`;
 }
 
+// ---- SSE ----
 let evtSource;
 
-function connectSSE() {
+function connect(){
   if (evtSource) evtSource.close();
   evtSource = new EventSource('/api/events');
   evtSource.onmessage = e => {
     SSE_DOT.className = 'sse-dot ok';
     SSE_TEXT.textContent = '已连接';
     try { render(JSON.parse(e.data)); }
-    catch (err) { console.error('SSE parse error', err); }
+    catch(err){ console.error(err); }
   };
   evtSource.onerror = () => {
     SSE_DOT.className = 'sse-dot err';
     SSE_TEXT.textContent = '断线重连...';
-    setTimeout(connectSSE, 3000);
+    setTimeout(connect, 3000);
   };
 }
 
-async function stopWorker(name) {
-  if (!confirm(`停止 worker "${name}"？`)) return;
-  try {
-    await fetch(`/api/workers/${name}/stop`, { method: 'POST' });
-  } catch (err) { alert('停止失败: ' + err.message); }
-}
-
-async function showLogs(name) {
-  const modal = document.getElementById('logModal');
-  const panel = document.getElementById('modalLogPanel');
-  const title = document.getElementById('modalTitle');
-  const loadMore = document.getElementById('loadMore');
-  title.textContent = `${name} 日志`;
-  panel.innerHTML = '<div class="log-empty">加载中...</div>';
-  modal.classList.add('active');
-  try {
-    const r = await fetch(`/api/workers/${name}/logs?lines=200`);
-    const d = await r.json();
-    panel.innerHTML = d.lines.map(l => `<div class="log-line"><span class="msg">${escHtml(l)}</span></div>`).join('')
-      || '<div class="log-empty">日志为空</div>';
-    panel.scrollTop = panel.scrollHeight;
-    loadMore.textContent = `共 ${d.lines.length} 行`;
-  } catch (err) {
-    panel.innerHTML = `<div class="log-line">加载失败: ${err.message}</div>`;
-  }
-}
-
-function closeLogModal() {
-  document.getElementById('logModal').classList.remove('active');
-}
-document.getElementById('logModal').addEventListener('click', e => {
-  if (e.target === e.currentTarget) closeLogModal();
-});
-
-(async function init() {
+// ---- init ----
+(async function(){
   try {
     const [wr, mr] = await Promise.all([
       fetch('/api/workers').then(r => r.json()),
       fetch('/api/master').then(r => r.json()),
     ]);
-    render({ workers: wr, activity: [], master: mr, master_activity: [] });
-  } catch (err) {
-    WORKER_GRID.innerHTML = '<div style="color:#f56c6c;text-align:center;padding:30px">无法连接后端</div>';
+    render({ workers: wr, master: mr, master_activity: [] });
+  } catch(err) {
+    TERMINAL.innerHTML = '<div class="empty" style="color:#f56c6c">连接后端失败</div>';
   }
-  connectSSE();
+  connect();
 })();
 </script>
 </body>
