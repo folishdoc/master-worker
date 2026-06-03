@@ -28,6 +28,7 @@ PASSWORD_ENV = "OPENCODE_FLEET_PASSWORD"
 HEALTH_TIMEOUT = 3.0
 
 DISPATCH_LOG = LOGS / "dispatch.log"
+SESSION_LOG = LOGS / "session.log"
 
 app = Flask(__name__, template_folder=str(TEMPLATES))
 
@@ -129,34 +130,59 @@ def worker_info(name: str, info: dict) -> dict:
 
 DISPATCH_LOG_LINES: list[str] = []
 DISPATCH_LOG_LOCK = threading.Lock()
+SESSION_LOG_LINES: list[str] = []
 
-def refresh_dispatch_log_buffer():
-    """Read new lines from dispatch.log into terminal_buffer['master']."""
-    global DISPATCH_LOG_LINES
-    if not DISPATCH_LOG.exists():
+def _feed_lines_to_buffer(lines: list[str], source: str):
+    """Feed raw lines into terminal_buffer['master'] with auto-kind detection."""
+    if not lines:
         return
-    content = DISPATCH_LOG.read_text(encoding="utf-8", errors="replace")
-    all_lines = content.splitlines()
-    with DISPATCH_LOG_LOCK:
-        new_lines = all_lines[len(DISPATCH_LOG_LINES):]
-        if new_lines:
-            with TERMINAL_BUFFER_LOCK:
-                for line in new_lines:
-                    stripped = line.strip()
-                    if not stripped:
-                        continue
-                    kind = "system"
-                    if "error" in stripped.lower(): kind = "error"
-                    elif "session:" in stripped: kind = "system"
-                    elif "→" in stripped or "✓" in stripped: kind = "tool"
-                    elif stripped.startswith("{"): continue  # skip JSON blocks
+    with TERMINAL_BUFFER_LOCK:
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            # Parse structured format: [HH:MM:SS] [kind] text
+            if stripped.startswith("[") and "][" in stripped:
+                parts = stripped.split("]", 2)
+                if len(parts) >= 3:
+                    kind_tag = parts[1].lstrip("[").strip()
+                    kind = kind_tag if kind_tag in ("input","output","tool","system","error") else "system"
+                    text = stripped
                     terminal_buffer["master"].append({
-                        "kind": kind, "ts": _time(), "source": "master",
-                        "text": stripped,
+                        "kind": kind, "ts": _time(), "source": source,
+                        "text": text,
                     })
-                if len(terminal_buffer["master"]) > TERMINAL_BUFFER_MAX:
-                    del terminal_buffer["master"][:50]
-            DISPATCH_LOG_LINES = all_lines
+                    continue
+            # Fallback: auto-detect
+            kind = "system"
+            if "error" in stripped.lower(): kind = "error"
+            elif "→" in stripped or "✓" in stripped: kind = "tool"
+            elif stripped.startswith("{"): continue  # skip JSON blocks
+            terminal_buffer["master"].append({
+                "kind": kind, "ts": _time(), "source": source,
+                "text": stripped,
+            })
+        if len(terminal_buffer["master"]) > TERMINAL_BUFFER_MAX:
+            del terminal_buffer["master"][:50]
+
+def _read_new_lines(log_path: pathlib.Path, seen_lines: list[str]) -> list[str]:
+    """Read new lines from a log file since last read."""
+    if not log_path.exists():
+        return []
+    content = log_path.read_text(encoding="utf-8", errors="replace")
+    all_lines = content.splitlines()
+    new_lines = all_lines[len(seen_lines):]
+    seen_lines[:] = all_lines  # update in-place
+    return new_lines
+
+def refresh_master_buffer():
+    """Read new lines from dispatch.log and session.log into terminal_buffer['master']."""
+    global DISPATCH_LOG_LINES, SESSION_LOG_LINES
+    with DISPATCH_LOG_LOCK:
+        dl_new = _read_new_lines(DISPATCH_LOG, DISPATCH_LOG_LINES)
+    _feed_lines_to_buffer(dl_new, "dispatch")
+    sl_new = _read_new_lines(SESSION_LOG, SESSION_LOG_LINES)
+    _feed_lines_to_buffer(sl_new, "master")
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +408,7 @@ def refresh_worker_listeners():
             del WORKER_SSE_THREADS[name]
 
 start_worker_sse_listeners()
-refresh_dispatch_log_buffer()
+refresh_master_buffer()
 
 # ---------------------------------------------------------------------------
 # routes
@@ -495,7 +521,7 @@ def api_fleet():
     reg = load_registry()
     workers = [worker_info(n, i) for n, i in reg.get("workers", {}).items()]
     workers.sort(key=lambda w: w["port"])
-    refresh_dispatch_log_buffer()
+    refresh_master_buffer()
     with TERMINAL_BUFFER_LOCK:
         master_preview = [e["text"] for e in terminal_buffer.get("master", [])[-5:]]
     return jsonify({
@@ -515,7 +541,7 @@ def api_terminal_stream(name: str):
         nonlocal since
         while True:
             if name == "master":
-                refresh_dispatch_log_buffer()
+                refresh_master_buffer()
             with TERMINAL_BUFFER_LOCK:
                 buf = list(terminal_buffer.get(name, []))
             total = len(buf)
@@ -534,7 +560,7 @@ def api_terminal_stream(name: str):
 def api_terminal_history(name: str):
     limit = request.args.get("limit", 100, type=int)
     if name == "master":
-        refresh_dispatch_log_buffer()
+        refresh_master_buffer()
     with TERMINAL_BUFFER_LOCK:
         buf = list(terminal_buffer.get(name, []))
     return jsonify({"lines": buf[-limit:], "total": len(buf)})
