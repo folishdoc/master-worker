@@ -32,6 +32,10 @@ tool_buffer: dict[str, list[dict]] = defaultdict(list)
 TOOL_BUFFER_LOCK = threading.Lock()
 TOOL_BUFFER_MAX = 200
 
+master_activity: list[dict] = []
+MASTER_ACTIVITY_LOCK = threading.Lock()
+MASTER_ACTIVITY_MAX = 200
+
 # ---------------------------------------------------------------------------
 # auth
 # ---------------------------------------------------------------------------
@@ -259,6 +263,25 @@ def api_master_update():
     )
     return jsonify({"status": "ok"})
 
+@app.route("/api/master/activity", methods=["POST"])
+def api_master_activity():
+    data = request.get_json(silent=True) or {}
+    if not data or not isinstance(data, dict):
+        return jsonify({"error": "invalid"}), 400
+    record = {
+        "source": "master",
+        "tool": data.get("tool", "?"),
+        "status": data.get("status", "completed"),
+        "input": str(data.get("input", ""))[:5000],
+        "output": str(data.get("output", ""))[:5000],
+        "ts": datetime.now().isoformat(timespec="seconds"),
+    }
+    with MASTER_ACTIVITY_LOCK:
+        master_activity.append(record)
+        if len(master_activity) > MASTER_ACTIVITY_MAX:
+            del master_activity[:50]
+    return jsonify({"status": "ok"})
+
 @app.route("/api/workers/<name>/stop", methods=["POST"])
 def api_stop_worker(name: str):
     reg = load_registry()
@@ -308,7 +331,14 @@ def sse_events():
                     lines = lf.read_text(encoding="utf-8", errors="replace").splitlines()
                     if lines:
                         activity.append({"name": w["name"], "tail": lines[-3:]})
-            payload = {"workers": workers, "master": master, "activity": activity}
+            with MASTER_ACTIVITY_LOCK:
+                m_acts = list(master_activity)
+            payload = {
+                "workers": workers,
+                "master": master,
+                "master_activity": m_acts[-30:],
+                "activity": activity,
+            }
             yield f"data: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
             time.sleep(3)
     return Response(
@@ -320,5 +350,5 @@ def sse_events():
 if __name__ == "__main__":
     import sys
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5000
-    print(f"Fleet Dashboard v2 → http://127.0.0.1:{port}")
+    print(f"Fleet Dashboard v3 → http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)
