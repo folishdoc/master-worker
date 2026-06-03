@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>opencode Fleet Dashboard</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0f0f1a; color: #d0d0e0; padding: 24px; min-height: 100vh;
+  }
+  .header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 24px;
+  }
+  .header h1 { font-size: 22px; font-weight: 700; }
+  .header h1 span { color: #667eea; }
+  .header-info { font-size: 13px; color: #888; }
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 16px; margin-bottom: 24px;
+  }
+  .card {
+    background: #1a1a2e; border-radius: 12px; padding: 16px;
+    border: 1px solid rgba(255,255,255,0.06); transition: border-color .2s;
+  }
+  .card.alive { border-color: rgba(102,126,234,0.3); }
+  .card.dead { opacity: 0.55; }
+  .card-header {
+    display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;
+  }
+  .card-name {
+    font-size: 16px; font-weight: 700;
+  }
+  .dot {
+    width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0;
+  }
+  .dot.alive { background: #67c23a; box-shadow: 0 0 6px #67c23a88; }
+  .dot.dead { background: #555; }
+  .card-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; font-size: 12px; margin-bottom: 8px; }
+  .card-stats dt { color: #888; }
+  .card-stats dd { color: #e0e0e0; font-weight: 500; }
+  .card-actions { display: flex; gap: 6px; margin-top: 8px; }
+  .btn {
+    padding: 4px 12px; border-radius: 6px; border: none; font-size: 11px;
+    cursor: pointer; transition: all .15s;
+  }
+  .btn:hover { filter: brightness(1.2); }
+  .btn:active { transform: scale(0.95); }
+  .btn-danger { background: rgba(245,108,108,0.2); color: #f56c6c; }
+  .btn-danger:hover { background: rgba(245,108,108,0.35); }
+  .btn-log { background: rgba(255,255,255,0.08); color: #aaa; }
+  .btn-log:hover { background: rgba(255,255,255,0.15); color: #e0e0e0; }
+  .sessions { font-size: 11px; color: #888; margin-top: 6px; }
+  .sessions span { color: #667eea; cursor: pointer; }
+  .sessions span:hover { text-decoration: underline; }
+  .section-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; color: #aaa; }
+  .log-panel {
+    background: #0a0a14; border: 1px solid rgba(255,255,255,0.06);
+    border-radius: 12px; padding: 12px; max-height: 300px; overflow-y: auto;
+    font-family: "Cascadia Code", "Fira Code", monospace; font-size: 12px; line-height: 1.6;
+  }
+  .log-panel::-webkit-scrollbar { width: 4px; }
+  .log-panel::-webkit-scrollbar-track { background: transparent; }
+  .log-panel::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
+  .log-line { color: #aaa; white-space: pre-wrap; word-break: break-all; }
+  .log-line .ts { color: #555; }
+  .log-line .worker-tag { color: #667eea; font-weight: 600; }
+  .log-empty { color: #555; font-style: italic; padding: 8px 0; }
+  .sse-status { font-size: 12px; color: #67c23a; display: flex; align-items: center; gap: 6px; }
+  .sse-status.dead { color: #f56c6c; }
+  .modal-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+    z-index: 100; align-items: center; justify-content: center;
+  }
+  .modal-overlay.active { display: flex; }
+  .modal {
+    background: #1a1a2e; border-radius: 12px; padding: 20px;
+    width: 90%; max-width: 700px; max-height: 80vh; overflow-y: auto;
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+  .modal h2 { font-size: 16px; margin-bottom: 10px; }
+  .modal-close {
+    float: right; background: none; border: none; color: #888; font-size: 20px; cursor: pointer;
+  }
+  .modal-close:hover { color: #e0e0e0; }
+  .modal .log-panel { max-height: 60vh; }
+  .load-more { text-align: center; padding: 8px; color: #555; font-size: 11px; }
+  .uptime-bar {
+    height: 3px; border-radius: 2px; background: rgba(255,255,255,0.06); margin-top: 8px; overflow: hidden;
+  }
+  .uptime-bar-fill {
+    height: 100%; border-radius: 2px; background: linear-gradient(90deg, #667eea, #764ba2);
+    transition: width 3s linear;
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div>
+    <h1>🚀 <span>opencode</span> Fleet Dashboard</h1>
+    <div class="sse-status" id="sseStatus">● 已连接</div>
+  </div>
+  <div class="header-info" id="headerInfo">加载中...</div>
+</div>
+
+<div class="grid" id="workerGrid"></div>
+
+<div class="section-title">📋 实时活动日志</div>
+<div class="log-panel" id="logPanel">
+  <div class="log-empty">等待数据...</div>
+</div>
+
+<!-- Log modal -->
+<div class="modal-overlay" id="logModal">
+  <div class="modal">
+    <button class="modal-close" onclick="closeLogModal()">✕</button>
+    <h2 id="modalTitle">日志</h2>
+    <div class="log-panel" id="modalLogPanel"><div class="log-empty">加载中...</div></div>
+    <div id="loadMore" class="load-more"></div>
+  </div>
+</div>
+
+<script>
+const SSE_STATUS = document.getElementById('sseStatus');
+const WORKER_GRID = document.getElementById('workerGrid');
+const LOG_PANEL = document.getElementById('logPanel');
+const HEADER_INFO = document.getElementById('headerInfo');
+
+function fmtUptime(s) {
+  if (s <= 0) return '-';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
+
+function workerCard(w) {
+  const alive = w.alive;
+  const sesCount = w.sessions ? w.sessions.length : 0;
+  return `
+    <div class="card ${alive ? 'alive' : 'dead'}">
+      <div class="card-header">
+        <span class="card-name">${w.name}</span>
+        <span class="dot ${alive ? 'alive' : 'dead'}"></span>
+      </div>
+      <dl class="card-stats">
+        <dt>端口</dt><dd>:${w.port}</dd>
+        <dt>PID</dt><dd>${w.pid || '-'}</dd>
+        <dt>版本</dt><dd>${w.version}</dd>
+        <dt>运行时长</dt><dd>${fmtUptime(w.uptime)}</dd>
+        <dt>会话</dt><dd>${sesCount}</dd>
+      </dl>
+      <div class="uptime-bar"><div class="uptime-bar-fill" style="width:${Math.min(100, (w.uptime / 86400) * 100)}%"></div></div>
+      <div class="sessions">
+        ${sesCount > 0 ? w.sessions.map(s => `<span>${s.id || s.session_id || JSON.stringify(s).slice(0,20)}</span>`).join(', ') : '无活跃会话'}
+      </div>
+      <div class="card-actions">
+        ${alive ? `<button class="btn btn-danger" onclick="stopWorker('${w.name}')">停止</button>` : ''}
+        <button class="btn btn-log" onclick="showLogs('${w.name}')">日志</button>
+      </div>
+    </div>
+  `;
+}
+
+function activityLine(a) {
+  const lines = a.tail || [];
+  return lines.map(l => {
+    const ts = l.slice(0, 19);
+    const rest = l.slice(19);
+    return `<div class="log-line"><span class="ts">${ts}</span> <span class="worker-tag">[${a.name}]</span>${escHtml(rest)}</div>`;
+  }).join('');
+}
+
+function escHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function render(data) {
+  const workers = data.workers || [];
+  WORKER_GRID.innerHTML = workers.map(workerCard).join('') || '<div style="color:#555;grid-column:1/-1;text-align:center;padding:40px">暂无 worker</div>';
+
+  const activity = data.activity || [];
+  const logHtml = activity.length
+    ? activity.map(activityLine).join('')
+    : '<div class="log-empty">无近期活动</div>';
+  LOG_PANEL.innerHTML = logHtml;
+  LOG_PANEL.scrollTop = LOG_PANEL.scrollHeight;
+
+  const alive = workers.filter(w => w.alive).length;
+  HEADER_INFO.textContent = `${workers.length} 个 worker · ${alive} 个在线`;
+}
+
+let evtSource;
+
+function connectSSE() {
+  if (evtSource) evtSource.close();
+  evtSource = new EventSource('/api/events');
+  evtSource.onmessage = e => {
+    SSE_STATUS.className = 'sse-status';
+    SSE_STATUS.textContent = '● 已连接';
+    try {
+      render(JSON.parse(e.data));
+    } catch (err) {
+      console.error('SSE parse error', err);
+    }
+  };
+  evtSource.onerror = () => {
+    SSE_STATUS.className = 'sse-status dead';
+    SSE_STATUS.textContent = '⚠ 连接中断，3秒后重连...';
+    setTimeout(connectSSE, 3000);
+  };
+}
+
+async function stopWorker(name) {
+  if (!confirm(`确定停止 worker "${name}"？`)) return;
+  try {
+    const r = await fetch(`/api/workers/${name}/stop`, { method: 'POST' });
+    const d = await r.json();
+    if (d.status === 'stopped') {
+      // refresh immediately
+      const resp = await fetch('/api/workers');
+      render({ workers: await resp.json(), activity: [] });
+    }
+  } catch (err) {
+    alert('停止失败: ' + err.message);
+  }
+}
+
+async function showLogs(name) {
+  const modal = document.getElementById('logModal');
+  const panel = document.getElementById('modalLogPanel');
+  const title = document.getElementById('modalTitle');
+  const loadMore = document.getElementById('loadMore');
+  title.textContent = `${name} 日志`;
+  panel.innerHTML = '<div class="log-empty">加载中...</div>';
+  modal.classList.add('active');
+  try {
+    const r = await fetch(`/api/workers/${name}/logs?lines=200`);
+    const d = await r.json();
+    panel.innerHTML = d.lines.map(l => `<div class="log-line">${escHtml(l)}</div>`).join('') || '<div class="log-empty">日志为空</div>';
+    panel.scrollTop = panel.scrollHeight;
+    loadMore.textContent = `共 ${d.lines.length} 行`;
+  } catch (err) {
+    panel.innerHTML = `<div class="log-line" style="color:#f56c6c">加载失败: ${err.message}</div>`;
+  }
+}
+
+function closeLogModal() {
+  document.getElementById('logModal').classList.remove('active');
+}
+
+// Click outside to close modal
+document.getElementById('logModal').addEventListener('click', e => {
+  if (e.target === e.currentTarget) closeLogModal();
+});
+
+// Initial load + SSE
+(async function init() {
+  try {
+    const r = await fetch('/api/workers');
+    const workers = await r.json();
+    render({ workers, activity: [] });
+  } catch (err) {
+    WORKER_GRID.innerHTML = '<div style="color:#f56c6c;text-align:center">无法连接后端</div>';
+  }
+  connectSSE();
+})();
+</script>
+</body>
+</html>

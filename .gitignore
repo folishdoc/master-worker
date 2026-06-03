@@ -1,0 +1,5 @@
+logs/
+registry.json
+__pycache__/
+*.pyc
+tmp_task.txt
