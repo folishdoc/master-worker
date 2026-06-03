@@ -1,5 +1,6 @@
 logs/
 registry.json
+master-status.json
 __pycache__/
 *.pyc
 tmp_task.txt
