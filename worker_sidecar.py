@@ -18,6 +18,7 @@ worker_sidecar.py — 工作者终端注册代理（子终端）
 """
 
 import argparse
+import ctypes
 import httpx
 import os
 import signal
@@ -32,6 +33,7 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 HEARTBEAT_INTERVAL = 10
+PARENT_CHECK_INTERVAL = 2
 DEFAULT_NAME_PREFIX = "worker"
 
 
@@ -48,6 +50,21 @@ def _post(url: str, data: dict, timeout: float = 3):
 
 def _log(msg: str):
     print(f"\x1b[90m[worker-sidecar] {msg}\x1b[0m", file=sys.stderr)
+
+
+def _parent_alive(pid):
+    if pid is None:
+        return True
+    import ctypes
+    try:
+        PROCESS_QUERY_INFORMATION = 0x0400
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+            return True
+        return ctypes.windll.kernel32.GetLastError() != 87
+    except Exception:
+        return True
 
 
 def register(name: str, dashboard: str, parent: str | None = None):
@@ -100,6 +117,7 @@ def main():
     parser.add_argument("--dashboard", default=None, help="仪表盘地址")
     parser.add_argument("--name", default=None, help="终端名称（默认自动生成）")
     parser.add_argument("--parent", default=None, help="父级管理者终端名称")
+    parser.add_argument("--parent-pid", type=int, default=None, help="父进程 PID，父进程退出时自动注销")
     parser.add_argument(
         "--listen", action="store_true",
         help="启用命令监听模式（轮询仪表盘下发的命令并执行）",
@@ -121,6 +139,7 @@ def main():
         unregister(name, dashboard)
         return
 
+    parent_pid = args.parent_pid
     register(name, dashboard, parent=args.parent)
 
     # oneshot 模式：推送输出后直接退出
@@ -154,6 +173,12 @@ def main():
 
             # 发送心跳
             heartbeat(name, dashboard)
+
+            # 检查父进程是否存活
+            if parent_pid and not _parent_alive(parent_pid):
+                _log("父进程已终止，自动注销")
+                stop = True
+                break
 
             # 可选：拉取下发的命令
             if args.listen:

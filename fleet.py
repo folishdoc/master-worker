@@ -40,6 +40,7 @@ PORT_PROBE_COUNT = 20
 IS_WINDOWS = os.name == "nt"
 CREATE_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 DETACHED_PROCESS = 0x00000008 if IS_WINDOWS else 0
+DASHBOARD_URL_ENV = "OPENCODE_DASHBOARD"
 
 NAMES = [
     "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
@@ -343,6 +344,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             "cwd": str(cwd),
             "password_env": PASSWORD_ENV,
             "model": args.model,
+            "creator": args.creator,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "log_file": str(log_path.relative_to(BASE)),
             "version": version,
@@ -380,12 +382,21 @@ def cmd_stop(args: argparse.Namespace) -> int:
     if not targets:
         print("no workers to stop")
         return 0
+    dashboard_url = os.environ.get(DASHBOARD_URL_ENV)
     rc = 0
     for name in targets:
         w = reg["workers"].get(name)
         if not w:
             print(f"  {name}: not in registry (skip)")
             continue
+        if dashboard_url:
+            try:
+                httpx.post(
+                    f"{dashboard_url}/api/terminals/{name}/unregister",
+                    timeout=5.0,
+                )
+            except Exception:
+                pass
         print(f"stopping {name} (pid {w['pid']}, port {w['port']}) ...", end="", flush=True)
         if _pid_alive(w["pid"]):
             try:
@@ -550,6 +561,24 @@ def cmd_clean(args: argparse.Namespace) -> int:
         rc = cmd_stop(argparse.Namespace(name=None, all=True))
         if rc != 0:
             print("warn: some workers failed to stop", file=sys.stderr)
+
+    dashboard_url = os.environ.get(DASHBOARD_URL_ENV)
+    if dashboard_url:
+        try:
+            r = httpx.get(f"{dashboard_url}/api/terminals", timeout=5.0)
+            if r.status_code == 200:
+                data = r.json()
+                for name in data.get("terminals", {}):
+                    try:
+                        httpx.post(
+                            f"{dashboard_url}/api/terminals/{name}/unregister",
+                            timeout=5.0,
+                        )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     if REGISTRY.exists():
         REGISTRY.unlink()
     print("cleaned: registry removed, all workers stopped")
@@ -579,6 +608,7 @@ def main() -> int:
         help=f"working directory (default: {DEFAULT_CWD})",
     )
     s.add_argument("--model", help="default model for the worker (e.g. opencode/gpt-5-nano)")
+    s.add_argument("--creator", help="creator label for the worker")
     s.set_defaults(func=cmd_start)
 
     s = sub.add_parser("stop", help="stop worker(s)")

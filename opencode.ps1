@@ -78,6 +78,8 @@ if ($isManagerMode) {
         exit 1
     }
 
+    $env:OPENCODE_TERMINAL_NAME = "opencode-$PID"
+
     # 3. 启动 sidecar（注册 + 心跳）
     Write-Host "[opencode] 启动 sidecar..." -ForegroundColor DarkGray
     $sidecarLogFile = Join-Path $logDir "sidecar.log"
@@ -145,6 +147,8 @@ $opencodeArgs = @($args)
 if ($args.Count -eq 0 -and (Get-Location).Path -ne $ProjectRoot) {
     $opencodeArgs = @($ProjectRoot)
 }
+
+$env:OPENCODE_TERMINAL_NAME = "opencode-$PID"
 
 try {
     if ($MyInvocation.ExpectingInput) {

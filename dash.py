@@ -147,6 +147,16 @@ def _task_status_checker():
             if changed:
                 _save_tasks()
 
+
+def _cascade_unregister(name):
+    children = [n for n, info in list(_terminals.items()) if info.get('parent') == name]
+    for child in children:
+        _cascade_unregister(child)
+    terminal_buffer.pop(name, None)
+    command_queue.pop(name, None)
+    _terminals.pop(name, None)
+
+
 # ── Heartbeat timeout cleanup ──
 
 def _heartbeat_cleaner():
@@ -171,10 +181,11 @@ def _heartbeat_cleaner():
                         pass
             for name in to_remove:
                 _push_terminal("system", "system", f"[{name}] 超时移除")
-                _terminals.pop(name, None)
+                _cascade_unregister(name)
                 changed = True
             if changed:
                 _save_terminals()
+                _save_groups()
 
 # ──────────────────────────────────────────────
 # API: Terminal management
@@ -193,6 +204,7 @@ def api_terminal_register():
             "pid": data.get("pid"),
             "cwd": data.get("cwd"),
             "group": data.get("group"),
+            "parent": data.get("parent"),
             "alive": True,
             "registered_at": _ts(),
             "last_heartbeat": _ts(),
@@ -228,12 +240,8 @@ def api_terminal_heartbeat(name: str):
 @app.route("/api/terminals/<name>/unregister", methods=["POST"])
 def api_terminal_unregister(name: str):
     with _data_lock:
-        _terminals.pop(name, None)
+        _cascade_unregister(name)
         _save_terminals()
-    with TERMINAL_BUFFER_LOCK:
-        terminal_buffer.pop(name, None)
-    with COMMAND_QUEUE_LOCK:
-        command_queue.pop(name, None)
     return jsonify({"status": "ok"})
 
 @app.route("/api/terminals", methods=["GET"])

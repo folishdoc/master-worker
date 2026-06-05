@@ -44,6 +44,7 @@ DEFAULT_TIMEOUT = 600.0
 HEALTH_TIMEOUT = 3.0
 HTTP_TIMEOUT = 10.0
 DASHBOARD_URL = os.environ.get("OPENCODE_DASHBOARD", "http://127.0.0.1:5000")
+PARENT_TERMINAL = os.environ.get("OPENCODE_TERMINAL_NAME")
 
 # mutable state for SIGINT handler
 _abort_requested = False
@@ -254,14 +255,20 @@ def _dashboard_post(path: str, data: dict, timeout: float = 3):
         pass
 
 
-def register_worker_on_dashboard(worker_name: str, worker_pid: int | None = None):
+def register_worker_on_dashboard(worker_name: str, worker_pid: int | None = None, parent: str | None = None):
     """Register a worker terminal on the dashboard so it appears in the UI."""
     _dashboard_post("/api/terminals/register", {
         "name": worker_name,
         "role": "implementer",
         "pid": worker_pid or os.getpid(),
         "cwd": os.getcwd(),
+        "parent": parent or PARENT_TERMINAL,
     })
+
+
+def unregister_worker_on_dashboard(worker_name: str):
+    """Unregister a worker terminal from the dashboard."""
+    _dashboard_post(f"/api/terminals/{worker_name}/unregister", {})
 
 
 def push_output_to_dashboard(worker_name: str, text: str, kind: str = "output"):
@@ -618,7 +625,7 @@ def cmd_run(args) -> int:
     # Register worker on dashboard if enabled
     use_dashboard = args.dashboard
     if use_dashboard:
-        register_worker_on_dashboard(name, w.get("pid"))
+        register_worker_on_dashboard(name, w.get("pid"), parent=PARENT_TERMINAL)
         push_output_to_dashboard(name, f"任务已派发至 {name}", kind="system")
 
     h = health(port)
@@ -690,6 +697,8 @@ def cmd_run(args) -> int:
         finally:
             signal.signal(signal.SIGINT, old_handler)
             _current_session = None
+            if use_dashboard:
+                unregister_worker_on_dashboard(name)
     except KeyboardInterrupt:
         abort_session(port, session_id)
         rc = 130
@@ -731,47 +740,51 @@ def cmd_follow(args) -> int:
 
     use_dashboard = args.dashboard
     if use_dashboard:
-        register_worker_on_dashboard(name, w.get("pid"))
+        register_worker_on_dashboard(name, w.get("pid"), parent=PARENT_TERMINAL)
         push_output_to_dashboard(name, f"重新接入会话 {args.session_id}", kind="system")
 
-    on_event = make_live_printer(name)
-    dashboard_event = make_dashboard_reporter(name, enabled=use_dashboard)
-    if dashboard_event:
-        original_on_event = on_event
-        def combined_on_event(et, props):
-            original_on_event(et, props)
-            dashboard_event(et, props)
-        on_event = combined_on_event
-
-    start = time.time()
-    idle, last = consume_sse_until_idle(
-        port, args.session_id, name, args.timeout, on_event=on_event
-    )
-    duration = time.time() - start
-    if not idle:
-        print(f"[{name}] SSE ended without idle (last: {last})", file=sys.stderr)
-        return 1
-    print(f"[{name}] ── session idle ({duration:.1f}s) ──", file=sys.stderr, flush=True)
-
-    # Also print final summary
     try:
-        messages = get_session_messages(port, args.session_id, limit=300)
-    except httpx.HTTPError as e:
-        print(f"[{name}] warn: failed to fetch messages: {e}", file=sys.stderr)
-        messages = []
-    try:
-        diff = get_session_diff(port, args.session_id)
-    except httpx.HTTPError:
-        diff = []
+        on_event = make_live_printer(name)
+        dashboard_event = make_dashboard_reporter(name, enabled=use_dashboard)
+        if dashboard_event:
+            original_on_event = on_event
+            def combined_on_event(et, props):
+                original_on_event(et, props)
+                dashboard_event(et, props)
+            on_event = combined_on_event
 
-    if use_dashboard:
-        tool_calls = extract_tool_calls(messages)
-        files_changed = extract_files_changed(diff)
-        error_msg = extract_session_error(messages)
-        push_summary_to_dashboard(name, args.session_id, duration, tool_calls, files_changed, error_msg)
+        start = time.time()
+        idle, last = consume_sse_until_idle(
+            port, args.session_id, name, args.timeout, on_event=on_event
+        )
+        duration = time.time() - start
+        if not idle:
+            print(f"[{name}] SSE ended without idle (last: {last})", file=sys.stderr)
+            return 1
+        print(f"[{name}] ── session idle ({duration:.1f}s) ──", file=sys.stderr, flush=True)
 
-    print_summary(name, args.session_id, messages, diff, duration, json_mode=args.json)
-    return 0
+        # Also print final summary
+        try:
+            messages = get_session_messages(port, args.session_id, limit=300)
+        except httpx.HTTPError as e:
+            print(f"[{name}] warn: failed to fetch messages: {e}", file=sys.stderr)
+            messages = []
+        try:
+            diff = get_session_diff(port, args.session_id)
+        except httpx.HTTPError:
+            diff = []
+
+        if use_dashboard:
+            tool_calls = extract_tool_calls(messages)
+            files_changed = extract_files_changed(diff)
+            error_msg = extract_session_error(messages)
+            push_summary_to_dashboard(name, args.session_id, duration, tool_calls, files_changed, error_msg)
+
+        print_summary(name, args.session_id, messages, diff, duration, json_mode=args.json)
+        return 0
+    finally:
+        if use_dashboard:
+            unregister_worker_on_dashboard(name)
 
 
 def cmd_status(args) -> int:
