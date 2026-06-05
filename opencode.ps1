@@ -1,20 +1,47 @@
-﻿#!/usr/bin/env pwsh
+﻿    #!/usr/bin/env pwsh
 $ProjectRoot = Split-Path $MyInvocation.MyCommand.Definition -Parent
 $RealOpencode = "$env:APPDATA\npm\node_modules\opencode-ai\bin\opencode.exe"
 
 # ──────────────────────────────────────────────
+# Fleet password — 用于 fleet.py / dispatch.py 认证
+# ──────────────────────────────────────────────
+if (-not $env:OPENCODE_FLEET_PASSWORD) {
+    $env:OPENCODE_FLEET_PASSWORD = "opencode-fleet-local"
+}
+if (-not $env:OPENCODE_SERVER_PASSWORD) {
+    $env:OPENCODE_SERVER_PASSWORD = "opencode-fleet-local"
+}
+
+# ──────────────────────────────────────────────
 # manager subcommand — 启动管理 Agent
 # ──────────────────────────────────────────────
+$isManagerMode = $false
+$extraArgs = @()
 if ($args.Count -gt 0 -and $args[0] -eq "manager") {
-    $extraArgs = @()
+    $isManagerMode = $true
     $i = 1
     while ($i -lt $args.Count) {
         $extraArgs += $args[$i]
         $i++
     }
+} else {
+    $agentIdx = [array]::IndexOf($args, "--agent")
+    if ($agentIdx -ge 0 -and $agentIdx + 1 -lt $args.Count -and $args[$agentIdx + 1] -eq "manager") {
+        $isManagerMode = $true
+        $i = 0
+        while ($i -lt $args.Count) {
+            if ($i -eq $agentIdx) { $i += 2; continue }
+            $extraArgs += $args[$i]
+            $i++
+        }
+    }
+}
+if ($isManagerMode) {
     $DashboardUrl = "http://127.0.0.1:5000"
     $DashPid = $null
     $SidecarPid = $null
+    $logDir = Join-Path $ProjectRoot "logs"
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 
     function Test-Dashboard {
         try {
@@ -26,8 +53,6 @@ if ($args.Count -gt 0 -and $args[0] -eq "manager") {
     # 1. 启动仪表盘（如未运行）
     if (-not (Test-Dashboard)) {
         Write-Host "[opencode] 启动仪表盘..." -ForegroundColor DarkGray
-        $logDir = Join-Path $ProjectRoot "logs"
-        if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
         $logFile = Join-Path $logDir "dashboard.log"
         $dashProc = Start-Process -FilePath python -ArgumentList @((Join-Path $ProjectRoot "dash.py")) -WindowStyle Hidden -PassThru -RedirectStandardOutput $logFile -RedirectStandardError "${logFile}.err"
         $DashPid = $dashProc.Id
@@ -55,20 +80,23 @@ if ($args.Count -gt 0 -and $args[0] -eq "manager") {
 
     # 3. 启动 sidecar（注册 + 心跳）
     Write-Host "[opencode] 启动 sidecar..." -ForegroundColor DarkGray
+    $sidecarLogFile = Join-Path $logDir "sidecar.log"
+    $sidecarErrFile = Join-Path $logDir "sidecar.log.err"
     $sidecarProc = Start-Process -FilePath python -WindowStyle Hidden -PassThru -ArgumentList @(
         (Join-Path $ProjectRoot "manager_sidecar.py"),
-        "--dashboard", $DashboardUrl
-    )
+        "--dashboard", $DashboardUrl,
+        "--name", "opencode-$PID",
+        "--parent-pid", $PID
+    ) -RedirectStandardOutput $sidecarLogFile -RedirectStandardError $sidecarErrFile
     $SidecarPid = $sidecarProc.Id
-    Start-Sleep -Seconds 1
 
     # 4. 运行 opencode --agent manager（无 PTY，直接启动）
     Write-Host "[opencode] 启动管理 agent..." -ForegroundColor DarkGray
     try {
         if ($extraArgs.Count -gt 0) {
-            & $RealOpencode $extraArgs --agent manager
+            & $RealOpencode $ProjectRoot $extraArgs --agent manager
         } else {
-            & $RealOpencode --agent manager
+            & $RealOpencode $ProjectRoot --agent manager
         }
     } finally {
         # 5. 清理
@@ -85,16 +113,50 @@ if ($args.Count -gt 0 -and $args[0] -eq "manager") {
 }
 
 # ──────────────────────────────────────────────
-# 默认：透传至 opencode
+# 默认：透传至 opencode，同时注册终端
 # ──────────────────────────────────────────────
 if (-not (Test-Path $RealOpencode)) {
     Write-Host "错误: 找不到 opencode ($RealOpencode)" -ForegroundColor Red
     Write-Host "请确认已安装: npm install -g opencode-ai" -ForegroundColor Yellow
     exit 1
 }
-if ($MyInvocation.ExpectingInput) {
-    $input | & $RealOpencode $args
-} else {
-    & $RealOpencode $args
+
+# 尝试注册终端（仅当仪表盘已在运行）
+$logDir = Join-Path $ProjectRoot "logs"
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+
+$sidecarProc = $null
+try {
+    $r = Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/terminals" -UseBasicParsing -TimeoutSec 2
+    if ($r.StatusCode -eq 200) {
+        $sidecarProc = Start-Process -FilePath python -WindowStyle Hidden -PassThru -ArgumentList @(
+            (Join-Path $ProjectRoot "manager_sidecar.py"),
+            "--dashboard", "http://127.0.0.1:5000",
+            "--name", "opencode-$PID",
+            "--parent-pid", $PID
+        )
+    }
+} catch {
+    # 仪表盘未运行，跳过终端注册
+}
+
+# 如果用户在其他目录运行 opencode，自动指定项目路径让 opencode 找到 .opencode/ 配置
+$opencodeArgs = @($args)
+if ($args.Count -eq 0 -and (Get-Location).Path -ne $ProjectRoot) {
+    $opencodeArgs = @($ProjectRoot)
+}
+
+try {
+    if ($MyInvocation.ExpectingInput) {
+        $input | & $RealOpencode $opencodeArgs
+    } else {
+        & $RealOpencode $opencodeArgs
+    }
+} finally {
+    if ($sidecarProc) {
+        # 注销并清理 sidecar
+        $null = & python (Join-Path $ProjectRoot "manager_sidecar.py") --unregister --dashboard http://127.0.0.1:5000 --name "opencode-$PID" 2>$null
+        Stop-Process -Id $sidecarProc.Id -Force -ErrorAction SilentlyContinue
+    }
 }
 exit $LASTEXITCODE

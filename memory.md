@@ -13,8 +13,8 @@
 │         ▼ launches                                   │
 │  opencode.ps1 manager                                │
 │         │                                            │
-│         ├── creates .opencode/agents/manager.md      │
-│         ├── creates .opencode/ROLE.md (if missing)   │
+│         ├── uses .opencode/agents/manager.md          │
+│         ├── uses .opencode/ROLE.md                    │
 │         ├── starts manager_sidecar.py (heartbeat)    │
 │         └── runs opencode --agent manager            │
 │               │                                      │
@@ -47,15 +47,13 @@
 
 | File | Purpose |
 |------|---------|
-| `opencode.ps1` | Entry point. `manager` subcommand → creates agent config + starts sidecar + launches opencode |
-| `dispatch.py` | REST API for dispatching tasks to worker agents |
+| `opencode.ps1` | Entry point. `manager` subcommand → starts dashboard + sidecar + `opencode --agent manager` |
+| `dispatch.py` | REST API for dispatching tasks to worker agents (opencode serve) |
 | `fleet.py` | Worker lifecycle management (spawn, monitor, kill) |
 | `manager_sidecar.py` | Background process: registers this session with dash, sends heartbeats |
-| `dash.py` | Web dashboard for monitoring fleet activity and task status |
-| `mopencode.ps1` | **TO BE DELETED** — old PTY-based launcher, replaced by `opencode.ps1 manager` + agent |
-| `terminal-proxy.py` | **TO BE DELETED** — old PTY proxy, replaced by direct opencode + agent system |
-| `.opencode/agents/manager.md` | Agent config: makes "manager" appear in opencode Tab switcher |
-| `.opencode/ROLE.md` | Full manager system prompt — the AI reads this at startup |
+| `dash.py` | Web dashboard for monitoring fleet activity, groups, and task status |
+| `.opencode/agents/manager.md` | Agent config (YAML frontmatter): makes "manager" appear in opencode Tab switcher |
+| `.opencode/ROLE.md` | Full manager system prompt — the AI reads this at startup via `read` tool |
 
 ## Key Decisions
 
@@ -73,14 +71,9 @@ Instead of a PTY wrapper, we:
 4. Task dispatching happens via `bash` tool: `python dispatch.py run <worker> "<task>"`
 5. No output interception needed — opencode handles the TUI natively
 
-### Bug Fixes Applied (terminal-proxy.py — now slated for deletion)
+### Historical Note — PTY Proxy (deleted)
 
-| Bug | Fix |
-|-----|-----|
-| **A**: getch returns bytes, gets writable str | `msvcrt.getch()` → `msvcrt.getwch()` + special key translation |
-| **B**: stderr redirect overwrites stdout log | `2>` to `$logFile.err` instead of same file |
-| **C**: task timeout too short | 60s → 300s |
-| **D**: ANSI split corrupts TUI | Periodic flush detects incomplete ANSI at tail |
+The original prototype used `terminal-proxy.py` + `mopencode.ps1` to wrap opencode in a PTY for MITM-style interception. This caused persistent TUI bugs (bytes vs str, ANSI buffer corruption, terminal state leak). Replaced entirely by native opencode Agent system — see Architecture above.
 
 ## Important Commands
 
@@ -101,16 +94,22 @@ git show 868f322:dispatch.py > dispatch.py
 git show 868f322:fleet.py > fleet.py
 ```
 
-## State: June 2026
+## State: June 2026 — Agent Integration Complete
 
-### To Do
-1. ✅ Restore `dispatch.py` and `fleet.py` from git `868f322`
-2. ✅ Create `.opencode/agents/manager.md`
-3. ✅ Create `.opencode/ROLE.md`
-4. ✅ Rewrite `opencode.ps1 manager` — remove PTY, add agent creation + `--agent manager`
-5. ✅ Simplify `manager_sidecar.py` — already clean (register/heartbeat only)
-6. ✅ Delete `terminal-proxy.py` and `mopencode.ps1`
-7. ✅ Update README.md — describe new agent-based architecture
+### Done
+- Restored `dispatch.py` and `fleet.py` from git `868f322`
+- Created `.opencode/agents/manager.md` + `.opencode/ROLE.md`
+- Rewrote `opencode.ps1 manager` — removed PTY, added `--agent manager`
+- Simplified `manager_sidecar.py` to register/heartbeat only
+- Deleted `terminal-proxy.py` and `mopencode.ps1`
+- Refactored `dash.py` — removed terminal-proxy.py import/ref, removed spawn endpoint (501)
+- Updated README.md and templates for new architecture
+- Committed (`adcbbbc`): 14 files changed, 1531 insertions, 1257 deletions
+
+### Next Steps (optional)
+- Add worker agent configs (e.g. `.opencode/agents/implementer.md`) for direct `opencode --agent implementer`
+- Clean up leftover test files: `_check*.py`, `run.cmd`, `serve.bat`, `setup-cli.ps1`
+- End-to-end test: run `.\opencode.ps1 manager`, verify Tab switching and task dispatch
 
 ### Relevant Context
 - opencode configs can live in `.opencode/` subdirectory or `opencode.json` in project root

@@ -150,12 +150,28 @@ def find_opencode_exe() -> str:
         r'node_modules[/\\]([^/\\\s"\']+[/\\]bin[/\\]opencode(?:\.exe)?)',
         content,
     )
-    if not m:
-        raise RuntimeError(f"could not parse shim at {shim}")
-    exe = shim_dir / "node_modules" / m.group(1)
-    if not exe.is_file():
-        raise RuntimeError(f"resolved opencode path does not exist: {exe}")
-    return str(exe)
+    if m:
+        exe = shim_dir / "node_modules" / m.group(1)
+        if exe.is_file():
+            return str(exe)
+        # Try Windows path variant
+        exe_alt = shim_dir / m.group(1)
+        if exe_alt.is_file():
+            return str(exe_alt)
+
+    # 3) Hardcoded fallback for standard npm global install locations
+    for candidate in [
+        shim_dir / "node_modules" / "opencode-ai" / "bin" / ("opencode.exe" if IS_WINDOWS else "opencode"),
+        pathlib.Path(os.path.expanduser("~"))
+        / "AppData" / "Roaming" / "npm"
+        / "node_modules" / "opencode-ai" / "bin" / ("opencode.exe" if IS_WINDOWS else "opencode"),
+    ]:
+        if candidate.is_file():
+            return str(candidate)
+
+    raise RuntimeError(
+        "could not find opencode.exe; install via `npm install -g opencode-ai`"
+    )
 
 
 # ----------------------------------------------------------------------------
