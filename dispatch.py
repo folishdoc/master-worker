@@ -25,8 +25,6 @@ import re
 import signal
 import sys
 import time
-from contextlib import contextmanager
-from datetime import datetime
 from typing import Any, Callable, Optional
 
 import httpx
@@ -40,57 +38,11 @@ for _stream in (sys.stdout, sys.stderr):
 
 BASE = pathlib.Path(__file__).resolve().parent
 REGISTRY = BASE / "registry.json"
-LOGS = BASE / "logs"
 PASSWORD_ENV = "OPENCODE_FLEET_PASSWORD"
 SERVER_USERNAME = "opencode"
 DEFAULT_TIMEOUT = 600.0
 HEALTH_TIMEOUT = 3.0
 HTTP_TIMEOUT = 10.0
-
-# ----------------------------------------------------------------------------
-# Tee: duplicate stdout/stderr to a log file
-# ----------------------------------------------------------------------------
-
-class Tee:
-    """Write to multiple streams simultaneously."""
-    def __init__(self, *files):
-        self.files = files
-    def write(self, data):
-        for f in self.files:
-            f.write(data)
-            f.flush()
-    def flush(self):
-        for f in self.files:
-            f.flush()
-
-
-@contextmanager
-def tee_output(log_path: str | pathlib.Path):
-    """Context manager that tees stdout+stderr to *log_path*.
-
-    Usage::
-
-        with tee_output("logs/dispatch.log"):
-            ...  # all prints go to both terminal and file
-    """
-    log_path = pathlib.Path(log_path)
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    f = open(log_path, "a", encoding="utf-8")
-    now = datetime.now().isoformat(timespec="seconds")
-    f.write(f"\n{'─'*60}\n[{now}]\n{'─'*60}\n")
-    f.flush()
-    old_stdout = sys.stdout
-    old_stderr = sys.stderr
-    sys.stdout = Tee(old_stdout, f)
-    sys.stderr = Tee(old_stderr, f)
-    try:
-        yield
-    finally:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        sys.stdout = old_stdout
-        sys.stderr = old_stderr
-        f.close()
 
 # mutable state for SIGINT handler
 _abort_requested = False
@@ -575,87 +527,80 @@ def cmd_run(args) -> int:
     port = w["port"]
     name = args.worker
 
-    def _run() -> int:
-        nonlocal port, name
-        h = health(port)
-        if not h.get("healthy"):
-            print(f"error: worker {name} unhealthy: {h}", file=sys.stderr)
-            return 1
+    h = health(port)
+    if not h.get("healthy"):
+        print(f"error: worker {name} unhealthy: {h}", file=sys.stderr)
+        return 1
 
-        title = args.prompt[:60] + ("…" if len(args.prompt) > 60 else "")
+    title = args.prompt[:60] + ("…" if len(args.prompt) > 60 else "")
+    try:
+        sess = create_session(port, title=title)
+    except httpx.HTTPError as e:
+        print(f"error: failed to create session: {e}", file=sys.stderr)
+        return 1
+    session_id = sess["id"]
+    print(f"[{name}] session: {session_id}", file=sys.stderr, flush=True)
+    print(f"[{name}] prompt:  {_truncate(args.prompt, 80)}", file=sys.stderr, flush=True)
+    print(f"[{name}] agent:   {args.agent}", file=sys.stderr, flush=True)
+
+    try:
+        prompt_async(port, session_id, args.prompt, agent=args.agent, model=args.model)
+    except (httpx.HTTPError, ValueError) as e:
+        print(f"error: failed to dispatch prompt: {e}", file=sys.stderr)
+        return 1
+
+    if args.no_wait:
+        if args.json:
+            print(json.dumps({
+                "session": session_id,
+                "worker": name,
+                "agent": args.agent,
+                "no_wait": True,
+            }, ensure_ascii=False))
+        else:
+            print(f"[{name}] dispatched (no-wait)", file=sys.stderr, flush=True)
+            print(f"[{name}]   attach with:  dispatch.py follow {name} {session_id}", flush=True)
+        return 0
+
+    # Sync: stream SSE until idle
+    on_event = make_live_printer(name)
+    _current_session = (port, session_id)
+    start = time.time()
+    rc = 0
+    try:
+        old_handler = signal.signal(signal.SIGINT, _sigint_handler)
         try:
-            sess = create_session(port, title=title)
-        except httpx.HTTPError as e:
-            print(f"error: failed to create session: {e}", file=sys.stderr)
-            return 1
-        session_id = sess["id"]
-        print(f"[{name}] session: {session_id}", file=sys.stderr, flush=True)
-        print(f"[{name}] prompt:  {_truncate(args.prompt, 80)}", file=sys.stderr, flush=True)
-        print(f"[{name}] agent:   {args.agent}", file=sys.stderr, flush=True)
+            idle, last = consume_sse_until_idle(
+                port, session_id, name, args.timeout, on_event=on_event
+            )
+            if _abort_requested:
+                rc = 130
+            elif not idle:
+                print(f"[{name}] SSE ended without idle signal (last: {last})", file=sys.stderr)
+                rc = 1
+        finally:
+            signal.signal(signal.SIGINT, old_handler)
+            _current_session = None
+    except KeyboardInterrupt:
+        abort_session(port, session_id)
+        rc = 130
 
-        try:
-            prompt_async(port, session_id, args.prompt, agent=args.agent, model=args.model)
-        except (httpx.HTTPError, ValueError) as e:
-            print(f"error: failed to dispatch prompt: {e}", file=sys.stderr)
-            return 1
+    duration = time.time() - start
+    print(f"[{name}] ── session idle ({duration:.1f}s) ──", file=sys.stderr, flush=True)
 
-        if args.no_wait:
-            if args.json:
-                print(json.dumps({
-                    "session": session_id,
-                    "worker": name,
-                    "agent": args.agent,
-                    "no_wait": True,
-                }, ensure_ascii=False))
-            else:
-                print(f"[{name}] dispatched (no-wait)", file=sys.stderr, flush=True)
-                print(f"[{name}]   attach with:  dispatch.py follow {name} {session_id}", flush=True)
-            return 0
+    # Fetch final structured data
+    try:
+        messages = get_session_messages(port, session_id, limit=300)
+    except httpx.HTTPError as e:
+        print(f"[{name}] warn: failed to fetch messages: {e}", file=sys.stderr)
+        messages = []
+    try:
+        diff = get_session_diff(port, session_id)
+    except httpx.HTTPError:
+        diff = []
 
-        # Sync: stream SSE until idle
-        on_event = make_live_printer(name)
-        _current_session = (port, session_id)
-        start = time.time()
-        rc = 0
-        try:
-            old_handler = signal.signal(signal.SIGINT, _sigint_handler)
-            try:
-                idle, last = consume_sse_until_idle(
-                    port, session_id, name, args.timeout, on_event=on_event
-                )
-                if _abort_requested:
-                    rc = 130
-                elif not idle:
-                    print(f"[{name}] SSE ended without idle signal (last: {last})", file=sys.stderr)
-                    rc = 1
-            finally:
-                signal.signal(signal.SIGINT, old_handler)
-                _current_session = None
-        except KeyboardInterrupt:
-            abort_session(port, session_id)
-            rc = 130
-
-        duration = time.time() - start
-        print(f"[{name}] ── session idle ({duration:.1f}s) ──", file=sys.stderr, flush=True)
-
-        # Fetch final structured data
-        try:
-            messages = get_session_messages(port, session_id, limit=300)
-        except httpx.HTTPError as e:
-            print(f"[{name}] warn: failed to fetch messages: {e}", file=sys.stderr)
-            messages = []
-        try:
-            diff = get_session_diff(port, session_id)
-        except httpx.HTTPError:
-            diff = []
-
-        print_summary(name, session_id, messages, diff, duration, json_mode=args.json)
-        return rc
-
-    if args.log_file:
-        with tee_output(args.log_file):
-            return _run()
-    return _run()
+    print_summary(name, session_id, messages, diff, duration, json_mode=args.json)
+    return rc
 
 
 def cmd_follow(args) -> int:
@@ -667,35 +612,29 @@ def cmd_follow(args) -> int:
         return 2
     port = w["port"]
 
-    def _run() -> int:
-        on_event = make_live_printer(args.worker)
-        start = time.time()
-        idle, last = consume_sse_until_idle(
-            port, args.session_id, args.worker, args.timeout, on_event=on_event
-        )
-        duration = time.time() - start
-        if not idle:
-            print(f"[{args.worker}] SSE ended without idle (last: {last})", file=sys.stderr)
-            return 1
-        print(f"[{args.worker}] ── session idle ({duration:.1f}s) ──", file=sys.stderr, flush=True)
+    on_event = make_live_printer(args.worker)
+    start = time.time()
+    idle, last = consume_sse_until_idle(
+        port, args.session_id, args.worker, args.timeout, on_event=on_event
+    )
+    duration = time.time() - start
+    if not idle:
+        print(f"[{args.worker}] SSE ended without idle (last: {last})", file=sys.stderr)
+        return 1
+    print(f"[{args.worker}] ── session idle ({duration:.1f}s) ──", file=sys.stderr, flush=True)
 
-        # Also print final summary
-        try:
-            messages = get_session_messages(port, args.session_id, limit=300)
-        except httpx.HTTPError as e:
-            print(f"[{args.worker}] warn: failed to fetch messages: {e}", file=sys.stderr)
-            messages = []
-        try:
-            diff = get_session_diff(port, args.session_id)
-        except httpx.HTTPError:
-            diff = []
-        print_summary(args.worker, args.session_id, messages, diff, duration, json_mode=args.json)
-        return 0
-
-    if args.log_file:
-        with tee_output(args.log_file):
-            return _run()
-    return _run()
+    # Also print final summary
+    try:
+        messages = get_session_messages(port, args.session_id, limit=300)
+    except httpx.HTTPError as e:
+        print(f"[{args.worker}] warn: failed to fetch messages: {e}", file=sys.stderr)
+        messages = []
+    try:
+        diff = get_session_diff(port, args.session_id)
+    except httpx.HTTPError:
+        diff = []
+    print_summary(args.worker, args.session_id, messages, diff, duration, json_mode=args.json)
+    return 0
 
 
 def cmd_status(args) -> int:
@@ -818,10 +757,6 @@ def main() -> int:
     )
     s.add_argument("--no-wait", action="store_true", help="dispatch and return immediately")
     s.add_argument("--json", action="store_true", help="emit final summary as JSON")
-    s.add_argument(
-        "--log-file", default=str(LOGS / "dispatch.log"),
-        help="path to save full terminal output (default: logs/dispatch.log); pass empty string to disable",
-    )
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("follow", help="follow a session's events to completion")
@@ -832,10 +767,6 @@ def main() -> int:
         help=f"timeout in seconds (default: {DEFAULT_TIMEOUT})",
     )
     s.add_argument("--json", action="store_true", help="emit final summary as JSON")
-    s.add_argument(
-        "--log-file", default=str(LOGS / "dispatch.log"),
-        help="path to save full terminal output (default: logs/dispatch.log); pass empty string to disable",
-    )
     s.set_defaults(func=cmd_follow)
 
     s = sub.add_parser("status", help="get final result of a session (no SSE)")

@@ -18,6 +18,7 @@
     padding:6px 12px;background:#0d0d18;
     border-bottom:1px solid rgba(255,255,255,0.04);flex-shrink:0;
   }
+  .header-left{display:flex;align-items:center;gap:8px}
   .header .back{
     color:#555;text-decoration:none;font-size:12px;padding:2px 8px;
     border-radius:3px;transition:all .1s;
@@ -27,8 +28,12 @@
   .header .title .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
   .header .title .dot.alive{background:#67c23a}
   .header .title .dot.dead{background:#555}
-  .header .title .label{color:#667eea}
-  .header .info{font-size:10px;color:#555}
+  .header .role-tag{
+    font-size:10px;background:rgba(102,126,234,0.15);color:#667eea;
+    padding:1px 6px;border-radius:3px;
+  }
+  .header .role-tag.mgr{background:rgba(230,162,60,0.15);color:#e6a23c}
+  .header .info{font-size:10px;color:#555;display:flex;gap:10px;align-items:center}
   .header .sse-dot{width:4px;height:4px;border-radius:50%;display:inline-block}
   .header .sse-dot.ok{background:#67c23a}
   .header .sse-dot.err{background:#f56c6c}
@@ -76,30 +81,41 @@
     cursor:pointer;font-family:inherit;transition:all .1s;
   }
   .input-bar button:hover{background:rgba(102,126,234,0.2)}
-
-  #empty-msg{
-    text-align:center;padding:40px;color:#222;font-size:12px;
+  .input-bar .btn-interrupt{
+    background:rgba(245,108,108,0.1);border:1px solid rgba(245,108,108,0.15);
+    color:#f56c6c;padding:5px 10px;border-radius:4px;font-size:11px;
+    cursor:pointer;font-family:inherit;transition:all .1s;
   }
+  .input-bar .btn-interrupt:hover{background:rgba(245,108,108,0.2)}
+
+  #empty-msg{text-align:center;padding:40px;color:#222;font-size:12px}
 </style>
 </head>
 <body>
 
 <div class="header">
-  <a class="back" href="/">← 返回</a>
-  <div class="title">
-    <span class="dot" id="statusDot"></span>
-    <span class="label" id="nameLabel">{{ name }}</span>
-    <span class="info" id="infoLabel"></span>
+  <div class="header-left">
+    <a class="back" href="/">← 返回</a>
+    <div class="title">
+      <span class="dot" id="statusDot"></span>
+      <span id="nameLabel">{{ name }}</span>
+      <span class="role-tag" id="roleTag"></span>
+    </div>
   </div>
-  <span><span class="sse-dot ok" id="sseDot"></span></span>
+  <div class="info">
+    <span id="infoLabel"></span>
+    <span><span class="sse-dot ok" id="sseDot"></span></span>
+    <button class="btn-delete" id="deleteBtn" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);color:#999;padding:2px 8px;border-radius:3px;font-size:10px;cursor:pointer;font-family:inherit;margin-left:8px">删除</button>
+  </div>
 </div>
 
 <div id="output"><div id="empty-msg">连接中...</div></div>
 
 <div class="input-bar">
   <span class="prompt">$</span>
-  <input id="input" type="text" placeholder="输入命令... (dispatch/start/stop/list)" autofocus>
+  <input id="input" type="text" placeholder="输入命令..." autofocus>
   <button id="sendBtn">发送</button>
+  <button class="btn-interrupt" id="interruptBtn">中断</button>
 </div>
 
 <script>
@@ -107,7 +123,9 @@ const NAME = '{{ name }}';
 const OUTPUT = document.getElementById('output');
 const INPUT = document.getElementById('input');
 const SEND_BTN = document.getElementById('sendBtn');
+const INTERRUPT_BTN = document.getElementById('interruptBtn');
 const STATUS_DOT = document.getElementById('statusDot');
+const ROLE_TAG = document.getElementById('roleTag');
 const INFO_LABEL = document.getElementById('infoLabel');
 const SSE_DOT = document.getElementById('sseDot');
 
@@ -136,10 +154,8 @@ function addLines(lines){
     div.innerHTML = `<span class="ln">${lineCount}</span><span class="lt">${h(text)}</span>`;
     OUTPUT.appendChild(div);
   }
-  // Remove empty message
   const empty = document.getElementById('empty-msg');
   if (empty) empty.remove();
-  // Auto scroll
   OUTPUT.scrollTop = OUTPUT.scrollHeight;
 }
 
@@ -181,12 +197,9 @@ async function sendInput(){
   const text = INPUT.value.trim();
   if (!text) return;
   INPUT.value = '';
-
-  // Optimistically show the input line
   addLines([{kind:'input', text: '$ ' + text}]);
-
   try {
-    const r = await fetch('/api/terminal/'+NAME+'/send', {
+    const r = await fetch('/api/terminals/'+NAME+'/stdin', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({text}),
@@ -201,27 +214,50 @@ async function sendInput(){
   INPUT.focus();
 }
 
+async function doInterrupt(){
+  if (!confirm('中断 '+NAME+' 当前任务？')) return;
+  addLines([{kind:'system', text: '── 发送中断信号 ──'}]);
+  try {
+    await fetch('/api/terminals/'+NAME+'/interrupt', {method:'POST'});
+  } catch(e){
+    addLines([{kind:'error', text: '中断请求失败: '+e}]);
+  }
+}
+
 // Events
 INPUT.addEventListener('keydown', e => {
   if (e.key === 'Enter') sendInput();
 });
 SEND_BTN.addEventListener('click', sendInput);
+INTERRUPT_BTN.addEventListener('click', doInterrupt);
+
+document.getElementById('deleteBtn').addEventListener('click', async () => {
+  if (!confirm('确定删除终端「'+NAME+'」？\n（此操作不可撤销）')) return;
+  try {
+    const r = await fetch('/api/terminals/'+NAME+'/unregister', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    if (r.ok) { location.href = '/'; }
+    else { alert('删除失败: '+r.status); }
+  } catch(e){ alert('删除失败: '+e); }
+});
 
 // Init
 (async function(){
-  // Set header info
+  // Fetch terminal info
   try {
-    const r = await fetch('/api/fleet');
+    const r = await fetch('/api/terminals');
     const d = await r.json();
-    for (const w of d.workers || []) {
-      if (w.name === NAME) {
-        STATUS_DOT.className = w.alive ? 'dot alive' : 'dot dead';
-        INFO_LABEL.textContent = w.alive ? (w.version + ' · :' + w.port + ' · ' + formatUptime(w.uptime)) : '离线';
-        break;
-      }
-    }
-    if (NAME === 'master') {
-      INFO_LABEL.textContent = '主控 · dispatch 管理';
+    const terms = d.terminals || {};
+    const info = terms[NAME];
+    if (info) {
+      STATUS_DOT.className = info.alive ? 'dot alive' : 'dot dead';
+      const role = info.role || 'implementer';
+      ROLE_TAG.textContent = role === 'manager' ? '👑 管理者' : '🔧 实施者';
+      ROLE_TAG.className = 'role-tag' + (role === 'manager' ? ' mgr' : '');
+      INFO_LABEL.textContent = info.uptime || '';
+    } else {
+      STATUS_DOT.className = 'dot dead';
+      ROLE_TAG.textContent = '?';
+      INFO_LABEL.textContent = '未知终端';
     }
   } catch(e){}
 
@@ -229,13 +265,6 @@ SEND_BTN.addEventListener('click', sendInput);
   connectSSE();
   INPUT.focus();
 })();
-
-function formatUptime(s){
-  if (!s||s<=0) return '';
-  if (s<60) return s+'s';
-  if (s<3600) return Math.floor(s/60)+'m'+(s%60)+'s';
-  return Math.floor(s/3600)+'h'+Math.floor((s%3600)/60)+'m';
-}
 </script>
 </body>
 </html>

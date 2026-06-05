@@ -3,206 +3,540 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>opencode Fleet</title>
+<title>opencode 协作平台</title>
 <style>
   *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
   body{
     font-family:"Cascadia Code","Fira Code","Consolas","微软雅黑",monospace;
-    background:#0c0c18;color:#c0c0d0;padding:16px;min-height:100vh;font-size:13px;
-  }
-  h1{font-size:16px;font-weight:700;color:#eee;margin-bottom:12px}
-  h1 span{color:#667eea}
-
-  .grid{
-    display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));
-    gap:12px;margin-bottom:16px;
+    background:#0c0c18;color:#c0c0d0;padding:16px;font-size:13px;
   }
 
-  .card{
-    background:#0f0f1e;border:1px solid rgba(255,255,255,0.05);
-    border-radius:8px;padding:12px;cursor:pointer;
-    transition:border-color .15s,box-shadow .15s;
+  .header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+  .header h1{font-size:16px;font-weight:700;color:#eee}
+  .header h1 span{color:#667eea}
+  .header .counts{font-size:11px;color:#555;margin-left:6px;font-weight:400}
+  .header .actions{display:flex;gap:6px}
+  .header .actions button{
+    background:rgba(102,126,234,0.1);border:1px solid rgba(102,126,234,0.2);
+    color:#667eea;padding:4px 10px;border-radius:4px;font-size:11px;
+    cursor:pointer;font-family:inherit;transition:all .1s;
   }
-  .card:hover{border-color:rgba(255,255,255,0.12);box-shadow:0 0 12px rgba(102,126,234,0.08)}
-  .card.master{background:#0e0e22;border-color:rgba(102,126,234,0.15)}
-  .card.dead{opacity:.5}
+  .header .actions button:hover{background:rgba(102,126,234,0.2)}
 
-  .card-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
-  .card-name{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px}
-  .card-name .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
-  .card-name .dot.alive{background:#67c23a}
-  .card-name .dot.dead{background:#555}
-  .card-name .badge{font-size:10px;color:#555;font-weight:400}
-  .card-actions{display:flex;gap:4px}
-  .card-actions button{
+  .group-section{margin-bottom:20px}
+  .group-header{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:6px 10px;background:rgba(255,255,255,0.02);border-radius:6px 6px 0 0;
+    border-left:3px solid #667eea;margin-bottom:8px;
+  }
+  .group-header .g-name{font-weight:700;font-size:13px;display:flex;align-items:center;gap:8px}
+  .group-header .g-name .g-dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+  .group-header .g-name .g-badge{font-size:10px;color:#555;font-weight:400}
+  .group-header .g-actions{display:flex;gap:4px}
+  .group-header .g-actions button{
     background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);
-    color:#888;padding:2px 6px;border-radius:3px;font-size:10px;cursor:pointer;font-family:inherit;
+    color:#666;padding:2px 8px;border-radius:3px;font-size:10px;cursor:pointer;font-family:inherit;
+  }
+  .group-header .g-actions button:hover{background:rgba(102,126,234,0.15);color:#667eea}
+
+  .manager-row{
+    background:rgba(102,126,234,0.06);border:1px solid rgba(102,126,234,0.1);
+    border-radius:6px;padding:8px 12px;margin-bottom:8px;cursor:pointer;
+    display:flex;align-items:center;gap:12px;
+  }
+  .manager-row:hover{border-color:rgba(102,126,234,0.25)}
+  .manager-row .role-tag{
+    font-size:10px;background:rgba(102,126,234,0.2);color:#667eea;
+    padding:1px 6px;border-radius:3px;white-space:nowrap;
+  }
+  .manager-row .m-name{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px}
+  .manager-row .m-name .dot{width:6px;height:6px;border-radius:50%;display:inline-block}
+  .manager-row .m-name .dot.alive{background:#67c23a}
+  .manager-row .m-name .dot.dead{background:#555}
+  .manager-row .m-meta{font-size:10px;color:#555;display:flex;gap:10px;margin-left:auto}
+  .manager-row .m-preview{font-size:11px;color:#666;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+  .task-board{
+    background:rgba(0,0,0,0.15);border-radius:4px;padding:6px 10px;margin-bottom:8px;
+    font-size:11px;line-height:1.8;
+  }
+  .task-board .tb-title{color:#555;font-size:10px;margin-bottom:2px}
+  .task-board .tb-item{display:flex;align-items:center;gap:6px}
+  .task-board .tb-item .status-dot{width:4px;height:4px;border-radius:50%;display:inline-block;flex-shrink:0}
+  .task-board .tb-item .pending{background:#e6a23c}
+  .task-board .tb-item .in_progress{background:#409eff}
+  .task-board .tb-item .completed{background:#67c23a}
+  .task-board .tb-item .tb-to{color:#667eea}
+  .task-board .tb-item .tb-text{color:#888;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .task-board .tb-item .tb-time{color:#444;font-size:9px}
+
+  .cards{display:flex;gap:8px;flex-wrap:wrap}
+  .card{
+    background:#0f0f1e;border:1px solid rgba(255,255,255,0.05);border-radius:6px;
+    padding:10px;cursor:pointer;width:200px;transition:border-color .15s;
+  }
+  .card:hover{border-color:rgba(255,255,255,0.12)}
+  .card.dead{opacity:.5}
+  .card .c-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  .card .c-name{font-weight:700;font-size:13px;display:flex;align-items:center;gap:5px}
+  .card .c-name .dot{width:5px;height:5px;border-radius:50%;display:inline-block;flex-shrink:0}
+  .card .c-name .dot.alive{background:#67c23a}
+  .card .c-name .dot.dead{background:#555}
+  .card .c-name .role-tag{font-size:9px;background:rgba(255,255,255,0.04);color:#555;padding:0 4px;border-radius:2px;font-weight:400}
+  .card .c-actions{display:flex;gap:3px;align-items:center}
+  .card .c-actions select{
+    background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.06);color:#888;
+    font-size:9px;padding:1px 3px;border-radius:2px;font-family:inherit;cursor:pointer;max-width:80px;
+  }
+  .card .c-actions .btn-stop{
+    background:rgba(245,108,108,0.08);border:1px solid rgba(245,108,108,0.15);
+    color:#f56c6c;padding:1px 5px;border-radius:2px;font-size:9px;cursor:pointer;font-family:inherit;
+  }
+  .card .c-actions .btn-stop:hover{background:rgba(245,108,108,0.15)}
+  .card .c-actions .btn-delete{
+    background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);
+    color:#888;padding:1px 5px;border-radius:2px;font-size:9px;cursor:pointer;font-family:inherit;
+  }
+  .card .c-actions .btn-delete:hover{background:rgba(245,108,108,0.12);color:#f56c6c;border-color:rgba(245,108,108,0.2)}
+  .card .c-meta{font-size:10px;color:#555;margin-bottom:6px;display:flex;gap:8px}
+  .card .c-preview{
+    background:rgba(0,0,0,0.25);border-radius:3px;padding:4px 6px;
+    font-size:10px;line-height:1.5;color:#555;max-height:60px;overflow:hidden;
+  }
+  .card .c-preview .hl{color:#667eea}
+  .card .c-preview .ok{color:#67c23a}
+  .card .c-preview .err{color:#f56c6c}
+
+  .add-card{
+    background:rgba(255,255,255,0.02);border:1px dashed rgba(255,255,255,0.08);
+    border-radius:6px;padding:10px;cursor:pointer;width:200px;
+    display:flex;align-items:center;justify-content:center;color:#444;font-size:12px;
+    transition:all .15s;
+  }
+  .add-card:hover{border-color:rgba(102,126,234,0.3);color:#667eea;background:rgba(102,126,234,0.04)}
+
+  .no-group-section{margin-top:12px}
+  .no-group-section .ng-header{font-size:11px;color:#555;padding:4px 10px;margin-bottom:6px}
+
+  .footer{font-size:10px;color:#333;margin-top:16px;display:flex;justify-content:space-between}
+
+  /* ── Modal ── */
+  .modal-overlay{
+    display:none;position:fixed;inset:0;background:rgba(0,0,0,0.6);
+    align-items:center;justify-content:center;z-index:100;
+  }
+  .modal-overlay.show{display:flex}
+  .modal{
+    background:#15152a;border:1px solid rgba(255,255,255,0.06);border-radius:8px;
+    padding:20px;min-width:360px;max-width:440px;
+  }
+  .modal h2{font-size:14px;margin-bottom:12px;color:#ddd}
+  .modal .field{margin-bottom:10px}
+  .modal .field label{display:block;font-size:11px;color:#666;margin-bottom:3px}
+  .modal .field input,.modal .field select{
+    width:100%;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.08);
+    color:#ccc;padding:5px 8px;border-radius:4px;font-size:12px;font-family:inherit;outline:none;
+  }
+  .modal .field input:focus,.modal .field select:focus{border-color:rgba(102,126,234,0.4)}
+  .modal .field-row{display:flex;gap:8px}
+  .modal .field-row .field{flex:1}
+  .modal .modal-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:14px}
+  .modal .modal-actions button{
+    padding:5px 14px;border-radius:4px;font-size:11px;cursor:pointer;font-family:inherit;
     transition:all .1s;
   }
-  .card-actions button:hover{background:rgba(102,126,234,0.15);color:#667eea;border-color:rgba(102,126,234,0.3)}
-  .card-actions button.danger:hover{background:rgba(245,108,108,0.15);color:#f56c6c;border-color:rgba(245,108,108,0.3)}
-
-  .card-meta{font-size:10px;color:#555;margin-bottom:8px;display:flex;gap:12px}
-  .card-meta span{display:flex;align-items:center;gap:3px}
-
-  .card-preview{
-    background:rgba(0,0,0,0.3);border-radius:4px;padding:6px 8px;
-    font-size:11px;line-height:1.6;color:#666;max-height:100px;overflow:hidden;
-    font-family:"Cascadia Code","Fira Code",monospace;
+  .modal .modal-actions .btn-cancel{
+    background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);color:#888;
   }
-  .card-preview .p-line{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .card-preview .p-line .hl{color:#667eea}
-  .card-preview .p-line .ok{color:#67c23a}
-  .card-preview .p-line .err{color:#f56c6c}
-
-  .empty{grid-column:1/-1;text-align:center;padding:40px;color:#333;font-size:12px}
-
-  .footer{font-size:10px;color:#333;display:flex;justify-content:space-between;align-items:center}
-  .sse-dot{width:5px;height:5px;border-radius:50%;display:inline-block}
-  .sse-dot.ok{background:#67c23a}
-  .sse-dot.err{background:#f56c6c}
+  .modal .modal-actions .btn-cancel:hover{background:rgba(255,255,255,0.08)}
+  .modal .modal-actions .btn-primary{
+    background:rgba(102,126,234,0.15);border:1px solid rgba(102,126,234,0.25);color:#667eea;
+  }
+  .modal .modal-actions .btn-primary:hover{background:rgba(102,126,234,0.25)}
 </style>
 </head>
 <body>
 
-<h1>🚀 <span>opencode</span> Fleet <span style="font-size:10px;color:#555;font-weight:400"><span id="countInfo">加载中...</span></span></h1>
+<div class="header">
+  <div>
+    <h1><span>opencode</span> 协作平台 <span class="counts" id="countInfo">加载中...</span></h1>
+  </div>
+  <div class="actions">
+    <span style="font-size:10px;color:#444">worker 由 fleet.py 管理</span>
+    <button onclick="showGroupModal()">+ 新建分组</button>
+  </div>
+</div>
 
-<div class="grid" id="grid"></div>
+<div id="main"></div>
 
 <div class="footer">
-  <span><span class="sse-dot ok" id="sseDot"></span> <span id="sseText">实时</span></span>
-  <span id="footerInfo">点击卡片进入终端</span>
+  <span id="statusInfo">● 实时</span>
+</div>
+
+<!-- Spawn Modal -->
+<div class="modal-overlay" id="spawnModal">
+  <div class="modal">
+    <h2>新建终端</h2>
+    <div class="field">
+      <label>名称（留空自动生成）</label>
+      <input id="spawnName" type="text" placeholder="例如: w3">
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>角色</label>
+        <select id="spawnRole">
+          <option value="implementer">实施者</option>
+          <option value="manager">管理者</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>分组</label>
+        <select id="spawnGroup"></select>
+      </div>
+    </div>
+    <div class="field">
+      <label>工作目录</label>
+      <input id="spawnCwd" type="text" placeholder="默认当前目录">
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal('spawnModal')">取消</button>
+      <button class="btn-primary" onclick="doSpawn()">启动终端</button>
+    </div>
+  </div>
+</div>
+
+<!-- Group Modal -->
+<div class="modal-overlay" id="groupModal">
+  <div class="modal">
+    <h2>新建分组</h2>
+    <div class="field">
+      <label>分组 ID</label>
+      <input id="groupGid" type="text" placeholder="例如: frontend">
+    </div>
+    <div class="field">
+      <label>显示名称</label>
+      <input id="groupName" type="text" placeholder="例如: 前端组">
+    </div>
+    <div class="field-row">
+      <div class="field">
+        <label>颜色</label>
+        <input id="groupColor" type="color" value="#667eea" style="height:32px;padding:2px">
+      </div>
+      <div class="field">
+        <label>最大实施者</label>
+        <input id="groupMax" type="number" value="5" min="1" max="20">
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal('groupModal')">取消</button>
+      <button class="btn-primary" onclick="doCreateGroup()">创建分组</button>
+    </div>
+  </div>
 </div>
 
 <script>
-const GRID = document.getElementById('grid');
+const MAIN = document.getElementById('main');
 const COUNT = document.getElementById('countInfo');
-const SSE_DOT = document.getElementById('sseDot');
-const SSE_TEXT = document.getElementById('sseText');
+const STATUS = document.getElementById('statusInfo');
 
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
 
-function previewHtml(preview){
-  if (!preview || preview.length===0) return '<div class="card-preview"><span style="color:#333">暂无活动</span></div>';
-  return preview.slice(-5).map(l => {
-    let line = esc(l);
-    line = line.replace(/\[(\w+)\]/g,'<span class="hl">[$1]</span>');
-    line = line.replace(/(✓)/g,'<span class="ok">$1</span>');
-    line = line.replace(/(→)/g,'<span class="hl">$1</span>');
-    return '<div class="p-line">'+line+'</div>';
+function previewHtml(lines){
+  if (!lines || lines.length===0) return '';
+  return lines.slice(-5).map(l => {
+    let r = esc(l);
+    r = r.replace(/\[(\w+)\]/g,'<span class="hl">[$1]</span>');
+    r = r.replace(/(✓)/g,'<span class="ok">$1</span>');
+    r = r.replace(/(→)/g,'<span class="hl">$1</span>');
+    r = r.replace(/❌/g,'<span class="err">$1</span>');
+    return '<div>'+r+'</div>';
   }).join('');
 }
 
-function formatUptime(s){
-  if (!s||s<=0) return '';
-  if (s<60) return s+'s';
-  if (s<3600) return Math.floor(s/60)+'m'+(s%60)+'s';
-  const h=Math.floor(s/3600);
-  return h+'h'+Math.floor((s%3600)/60)+'m';
+function fmtUptime(s){
+  if (!s||s==='') return '';
+  return '· '+s;
 }
 
 function render(data){
-  const workers = data.workers || [];
-  const master = data.master || {};
-  const masterPrev = data.master_preview || [];
+  const terms = data.terminals || {};
+  const groups = data.groups || [];
+  const tasks = data.tasks || [];
+  const groupTerms = data.group_terminals || {};
+  const ungrouped = data.ungrouped || [];
 
-  COUNT.textContent = workers.length + ' 个 worker · ' + workers.filter(w=>w.alive).length + ' 在线';
+  const alive = Object.values(terms).filter(t=>t.alive).length;
+  const total = Object.keys(terms).length;
+  COUNT.textContent = total+' 终端 · '+alive+' 在线';
 
-  const cards = [];
+  let html = '';
 
-  // Master card
-  cards.push(`<div class="card master" onclick="location='/terminal/master'">
-    <div class="card-header">
-      <div class="card-name"><span class="dot alive"></span>📋 主控 <span class="badge">管理 · dispatch</span></div>
-      <div class="card-actions">
-        <button onclick="event.stopPropagation();fleetStart()">+ 启动</button>
-      </div>
-    </div>
-    <div class="card-meta">
-      <span>📌 ${esc(master.current_task || '闲置中')}</span>
-    </div>
-    ${previewHtml(masterPrev)}
-  </div>`);
+  // Render each group
+  const groupIds = groups.map(g => g.id);
+  for (const g of groups) {
+    const gTerms = groupTerms[g.id] || [];
+    const manager = gTerms.find(t => t.role === 'manager');
+    const implementers = gTerms.filter(t => t.role !== 'manager');
+    const groupTasks = tasks.filter(t => t.group === g.id);
 
-  // Worker cards
-  workers.forEach(w => {
-    const alive = w.alive;
-    const lastCalls = (w.tool_calls || []).slice(-3);
-    const preview = lastCalls.map(tc =>
-      `${tc.status==='completed'?'✓':'→'} [${tc.tool}] ${tc.input.split('\n')[0].slice(0,50)}`
-    );
-    cards.push(`<div class="card${alive?'':' dead'}" onclick="location='/terminal/${w.name}'">
-      <div class="card-header">
-        <div class="card-name">
-          <span class="dot ${alive?'alive':'dead'}"></span>
-          ${esc(w.name)}
-          <span class="badge">:${w.port}</span>
+    html += `<div class="group-section">
+      <div class="group-header" style="border-left-color:${g.color||'#667eea'}">
+        <div class="g-name">
+          <span class="g-dot" style="background:${g.color||'#667eea'}"></span>
+          ${esc(g.name||g.id)}
+          <span class="g-badge">${gTerms.length} 终端 · 最大 ${g.max_implementers||5} 实施者</span>
         </div>
-        <div class="card-actions">
-          <button onclick="event.stopPropagation();fleetRestart('${w.name}')">重启</button>
-          <button class="danger" onclick="event.stopPropagation();fleetStop('${w.name}')">停止</button>
+        <div class="g-actions">
+          <button onclick="showGroupEditModal('${esc(g.id)}')">编辑</button>
+          <button onclick="deleteGroup('${esc(g.id)}')">删除</button>
         </div>
-      </div>
-      <div class="card-meta">
-        <span>🟢 ${alive?esc(w.version||'?'):'离线'}</span>
-        <span>⏱ ${alive?formatUptime(w.uptime):'-'}</span>
-        <span>📡 ${(w.sessions||[]).length} 会话</span>
-      </div>
-      ${previewHtml(preview)}
-    </div>`);
-  });
+      </div>`;
 
-  GRID.innerHTML = cards.join('');
+    // Manager row
+    if (manager) {
+      const preview = (manager.recent_output||[]).slice(-2).join(' · ');
+      html += `<div class="manager-row" onclick="location='/terminal/${esc(manager.name)}'">
+        <span class="role-tag">👑 管理者</span>
+        <div class="m-name">
+          <span class="dot ${manager.alive?'alive':'dead'}"></span>
+          ${esc(manager.name)}
+        </div>
+        <div class="m-preview">${esc(preview)}</div>
+        <div class="m-meta">
+          <span>${manager.uptime?fmtUptime(manager.uptime):''}</span>
+        </div>
+      </div>`;
+    }
+
+    // Task board
+    const allBoardTasks = groupTasks.filter(t => t.status !== 'completed');
+    const completedTasks = groupTasks.filter(t => t.status === 'completed').slice(-3);
+    if (allBoardTasks.length > 0 || completedTasks.length > 0) {
+      html += `<div class="task-board">`;
+      if (allBoardTasks.length > 0) {
+        html += `<div class="tb-title">⏳进行中</div>`;
+        for (const t of allBoardTasks) {
+          const cls = t.status === 'pending' ? 'pending' : 'in_progress';
+          html += `<div class="tb-item">
+            <span class="status-dot ${cls}"></span>
+            <span class="tb-to">${esc(t.to)}</span>
+            <span class="tb-text">${esc(t.task)}</span>
+          </div>`;
+        }
+      }
+      if (completedTasks.length > 0) {
+        html += `<div class="tb-title" style="margin-top:4px">✅已完成</div>`;
+        for (const t of completedTasks) {
+          html += `<div class="tb-item">
+            <span class="status-dot completed"></span>
+            <span class="tb-to">${esc(t.to)}</span>
+            <span class="tb-text">${esc(t.task)}</span>
+          </div>`;
+        }
+      }
+      html += `</div>`;
+    }
+
+    // Implementers
+    html += `<div class="cards">`;
+    for (const w of implementers) {
+      const preview = (w.recent_output||[]).slice(-3);
+      html += `<div class="card${w.alive?'':' dead'}" onclick="location='/terminal/${esc(w.name)}'">
+        <div class="c-header">
+          <div class="c-name">
+            <span class="dot ${w.alive?'alive':'dead'}"></span>
+            ${esc(w.name)}
+            <span class="role-tag">实施者</span>
+          </div>
+          <div class="c-actions">
+            <select onclick="event.stopPropagation()" onchange="moveGroup('${esc(w.name)}',this.value)">
+              <option value="">移动分组</option>
+              ${groups.map(gg => `<option value="${esc(gg.id)}" ${gg.id===g.id?'selected':''}>${esc(gg.name||gg.id)}</option>`).join('')}
+              <option value="__ungrouped">取消分组</option>
+            </select>
+            <button class="btn-stop" onclick="event.stopPropagation();interrupt('${esc(w.name)}')">中断</button>
+            <button class="btn-delete" onclick="event.stopPropagation();deleteTerminal('${esc(w.name)}')">删除</button>
+          </div>
+        </div>
+        <div class="c-meta">
+          <span>${w.uptime?w.uptime:'-'}</span>
+        </div>
+        <div class="c-preview">${previewHtml(preview)}</div>
+      </div>`;
+    }
+
+    // Add button
+    html += `<div class="add-card" style="cursor:default;color:#333" title="worker 由 fleet.py 管理">+ 新建</div>`;
+
+    html += `</div></div>`;
+  }
+
+  // Ungrouped terminals
+  if (ungrouped.length > 0) {
+    html += `<div class="group-section no-group-section">
+      <div class="ng-header">📦 未分组</div>
+      <div class="cards">`;
+    for (const w of ungrouped) {
+      const preview = (w.recent_output||[]).slice(-3);
+      html += `<div class="card${w.alive?'':' dead'}" onclick="location='/terminal/${esc(w.name)}'">
+        <div class="c-header">
+          <div class="c-name">
+            <span class="dot ${w.alive?'alive':'dead'}"></span>
+            ${esc(w.name)}
+            <span class="role-tag">${w.role==='manager'?'管理者':'实施者'}</span>
+          </div>
+          <div class="c-actions">
+            <select onclick="event.stopPropagation()" onchange="moveGroup('${esc(w.name)}',this.value)">
+              <option value="">移动分组</option>
+              ${groups.map(gg => `<option value="${esc(gg.id)}">${esc(gg.name||gg.id)}</option>`).join('')}
+            </select>
+            <button class="btn-delete" onclick="event.stopPropagation();deleteTerminal('${esc(w.name)}')">删除</button>
+          </div>
+        </div>
+        <div class="c-meta"><span>${w.uptime||'-'}</span></div>
+        <div class="c-preview">${previewHtml(preview)}</div>
+      </div>`;
+    }
+    html += `</div></div>`;
+  }
+
+  if (total === 0) {
+    html = '<div style="text-align:center;padding:60px;color:#333;font-size:13px">暂无终端。启动一个 terminal-proxy.py 或点击 [+ 新建终端]</div>';
+  }
+
+  MAIN.innerHTML = html;
+  STATUS.textContent = '● 实时 ('+new Date().toLocaleTimeString()+')';
 }
 
-// Workers management
-async function fleetStart(){
-  const name = prompt('输入新 worker 名称 (留空自动分配):');
-  if (name === null) return;
-  try {
-    const r = await fetch('/api/workers/'+(name||'auto')+'/start', {method:'POST'});
-    const d = await r.json();
-    const msg = d.output || d.status;
-    if (name) alert('启动结果: '+msg);
-  } catch(e){ alert('失败: '+e) }
-}
-
-async function fleetStop(name){
-  if (!confirm('确定停止 '+name+' 吗？')) return;
-  try {
-    const r = await fetch('/api/workers/'+name+'/stop', {method:'POST'});
-    const d = await r.json();
-    alert('已停止: '+name);
-  } catch(e){ alert('失败: '+e) }
-}
-
-async function fleetRestart(name){
-  if (!confirm('确定重启 '+name+' 吗？')) return;
-  try {
-    const r = await fetch('/api/workers/'+name+'/restart', {method:'POST'});
-    const d = await r.json();
-    alert('已重启: '+name);
-  } catch(e){ alert('失败: '+e) }
-}
-
-// Live refresh
+// ── Fetch & refresh ──
 async function refresh(){
   try {
-    const r = await fetch('/api/fleet');
+    const r = await fetch('/api/overview');
     const d = await r.json();
     render(d);
-    SSE_DOT.className = 'sse-dot ok';
-    SSE_TEXT.textContent = '实时';
   } catch(e){
-    SSE_DOT.className = 'sse-dot err';
-    SSE_TEXT.textContent = '断连';
+    STATUS.textContent = '○ 断连';
   }
 }
 
-(async function(){
-  await refresh();
-  setInterval(refresh, 3000);
-})();
+// ── Spawn ──
+function showSpawnModal(){
+  document.getElementById('spawnModal').classList.add('show');
+  // Populate group dropdown
+  fetch('/api/groups').then(r=>r.json()).then(d=>{
+    const sel = document.getElementById('spawnGroup');
+    sel.innerHTML = '<option value="">(不分组)</option>' +
+      (d.groups||[]).map(g => `<option value="${esc(g.id)}">${esc(g.name||g.id)}</option>`).join('');
+  });
+}
+function closeModal(id){document.getElementById(id).classList.remove('show')}
+
+async function doSpawn(){
+  const name = document.getElementById('spawnName').value.trim();
+  const role = document.getElementById('spawnRole').value;
+  const group = document.getElementById('spawnGroup').value;
+  const cwd = document.getElementById('spawnCwd').value.trim();
+  const body = {role};
+  if (name) body.name = name;
+  if (group) body.group = group;
+  if (cwd) body.cwd = cwd;
+  try {
+    const r = await fetch('/api/terminals/spawn', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d = await r.json();
+    if (d.error) { alert('失败: '+d.error); return; }
+    closeModal('spawnModal');
+    // Reset form
+    document.getElementById('spawnName').value = '';
+    document.getElementById('spawnCwd').value = '';
+    // Wait for registration then refresh
+    setTimeout(refresh, 2000);
+  } catch(e){ alert('失败: '+e) }
+}
+
+function quickSpawn(gid){
+  fetch('/api/terminals/spawn', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({role:'implementer', group:gid})
+  }).then(() => setTimeout(refresh, 2000));
+}
+
+// ── Group ──
+function showGroupModal(){document.getElementById('groupModal').classList.add('show')}
+
+async function doCreateGroup(){
+  const gid = document.getElementById('groupGid').value.trim();
+  const name = document.getElementById('groupName').value.trim();
+  const color = document.getElementById('groupColor').value;
+  const max = parseInt(document.getElementById('groupMax').value) || 5;
+  if (!gid) { alert('请输入分组 ID'); return; }
+  try {
+    const r = await fetch('/api/groups', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:gid, name:name||gid, color, max_implementers:max})
+    });
+    const d = await r.json();
+    if (d.error) { alert('失败: '+d.error); return; }
+    closeModal('groupModal');
+    document.getElementById('groupGid').value = '';
+    document.getElementById('groupName').value = '';
+    refresh();
+  } catch(e){ alert('失败: '+e) }
+}
+
+function showGroupEditModal(gid){
+  const name = prompt('分组显示名称（留空不改）:');
+  if (name === null) return;
+  const color = prompt('颜色代码 (如 #409eff，留空不改):');
+  if (color === null) return;
+  const body = {};
+  if (name.trim()) body.name = name.trim();
+  if (color.trim()) body.color = color.trim();
+  if (Object.keys(body).length === 0) return;
+  fetch('/api/groups/'+gid, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    .then(() => refresh());
+}
+
+async function deleteGroup(gid){
+  if (!confirm('确定删除分组 "'+gid+'" 吗？终端将变为未分组状态。')) return;
+  try {
+    await fetch('/api/groups/'+gid, {method:'DELETE'});
+    refresh();
+  } catch(e){ alert('失败: '+e) }
+}
+
+// ── Terminal actions ──
+function moveGroup(name, gid){
+  fetch('/api/terminals/'+name+'/group', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({group_id: gid === '__ungrouped' ? null : gid})
+  }).then(() => refresh());
+}
+
+async function deleteTerminal(name){
+  if (!confirm('确定删除终端「'+name+'」？\n（此操作不可撤销）')) return;
+  try {
+    const r = await fetch('/api/terminals/'+name+'/unregister', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    if (r.ok) { refresh(); }
+    else { alert('删除失败: '+r.status); }
+  } catch(e){ alert('删除失败: '+e); }
+}
+
+async function interrupt(name){
+  if (!confirm('中断 '+name+' 当前任务？')) return;
+  try {
+    const r = await fetch('/api/terminals/'+name+'/interrupt', {method:'POST'});
+    if (r.ok) { alert('已发送中断信号'); }
+    else { alert('中断请求失败: '+r.status); }
+  } catch(e){ alert('中断请求失败: '+e); }
+}
+
+// ── Init ──
+refresh();
+setInterval(refresh, 3000);
 </script>
 </body>
 </html>
