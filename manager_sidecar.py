@@ -13,7 +13,7 @@ manager_sidecar.py — 轻量级管理者注册代理
 
 import argparse
 import ctypes
-import httpx
+
 import os
 import signal
 import sys
@@ -36,6 +36,8 @@ def _url(dashboard: str, path: str) -> str:
 
 
 def _post(url: str, data: dict, timeout: float = 3):
+    import httpx
+
     try:
         return httpx.post(url, json=data, timeout=timeout)
     except Exception:

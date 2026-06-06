@@ -43,6 +43,8 @@ if ($isManagerMode) {
     $logDir = Join-Path $ProjectRoot "logs"
     if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 
+    Write-Host "[opencode] 🌐 仪表盘: $DashboardUrl" -ForegroundColor Cyan
+
     function Test-Dashboard {
         try {
             $r = Invoke-WebRequest -Uri "$DashboardUrl/api/terminals" -UseBasicParsing -TimeoutSec 2
@@ -129,24 +131,21 @@ if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Forc
 
 $sidecarProc = $null
 try {
-    $r = Invoke-WebRequest -Uri "http://127.0.0.1:5000/api/terminals" -UseBasicParsing -TimeoutSec 2
-    if ($r.StatusCode -eq 200) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $client.ConnectAsync('127.0.0.1', 5000).Wait(200) | Out-Null
+    if ($client.Connected) {
+        $client.Close()
         $sidecarProc = Start-Process -FilePath python -WindowStyle Hidden -PassThru -ArgumentList @(
             (Join-Path $ProjectRoot "manager_sidecar.py"),
             "--dashboard", "http://127.0.0.1:5000",
             "--name", "opencode-$PID",
             "--parent-pid", $PID
         )
-    }
-} catch {
-    # 仪表盘未运行，跳过终端注册
-}
+    } else { $client.Close() }
+} catch {}
 
 # 如果用户在其他目录运行 opencode，自动指定项目路径让 opencode 找到 .opencode/ 配置
 $opencodeArgs = @($args)
-if ($args.Count -eq 0 -and (Get-Location).Path -ne $ProjectRoot) {
-    $opencodeArgs = @($ProjectRoot)
-}
 
 $env:OPENCODE_TERMINAL_NAME = "opencode-$PID"
 

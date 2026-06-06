@@ -94,6 +94,51 @@ git show 868f322:dispatch.py > dispatch.py
 git show 868f322:fleet.py > fleet.py
 ```
 
+## Lessons Learned — 2026-06-06
+
+### ⚠️ dispatch.py 的 prompt 不能包含类参数文本
+
+**事故**：prompt 中包含 `-UseBasicParsing -TimeoutSec 2` 等文字时，被 dispatch.py 的 argparse 误解析为自己的参数。
+**根因**：dispatch.py 用 `argparse` 解析命令行。prompt 是 position argument，但如果其中包含 `-` 开头的 token，会被当成 flags。
+
+**正确做法**：
+```powershell
+# ❌ 错误：直接传多行 prompt（参数解析会出错）
+python dispatch.py run beta "请修复… -UseBasicParsing -TimeoutSec 2"
+
+# ✅ 正确：写入文件再传
+$prompt = Get-Content -Path "_task.txt" -Raw -Encoding utf8
+python dispatch.py run beta $prompt --agent build --timeout 120
+```
+
+### ⚠️ worker 创建后需要几秒就绪才能接收任务
+
+**事故**：`fleet.py start --count 3` 完成后立即并行 `dispatch.py run` 给两个 worker，出现 `failed to create session: timed out`。
+**根因**：刚启动的 `opencode serve` 进程还需要几秒完成初始化（加载模型配置、启动 HTTP 服务），此时发送请求会超时。
+
+**正确做法**：创建 worker 后先等 3-5 秒再派发，或者先用 `fleet.py list` 确认 status 为 `healthy`。
+
+### ⚠️ 同一个文件的修改必须合并为一个任务
+
+**事故**：把 `opencode.ps1` 的 Bug 1（路径覆盖）和 Bug 2（启动优化）分给了两个 worker — 幸好及时意识到冲突，改为同一个 worker 处理。
+**根因**：两个 worker 同时编辑同一个文件，后完成的会覆盖先完成的修改。
+
+**正确做法**：按**文件**拆分任务，而不是按"功能"拆分。同一个文件的所有修改交给同一个 worker。
+
+### ⚠️ PowerShell 传参的引号陷阱
+
+**事故**：在 PowerShell 中直接 `dispatch.py run beta "多行文本"`，嵌套引号和特殊字符导致解析错误。
+**根因**：PowerShell 的命令行参数传递有复杂的转义规则，尤其是嵌套双引号和反引号。
+
+**正确做法**：复杂的 prompt 先写入 UTF-8 文件，再 `Get-Content -Raw` 读取后作为变量传递。
+
+### ⚠️ 创建 worker 时务必指定 --cwd
+
+**事故**：`fleet.py start --count 3` 默认 cwd 是 `D:\code\todolist`，worker 的工作目录不对。
+**根因**：`fleet.py` 的 `DEFAULT_CWD` 硬编码为 `D:\code\todolist`。
+
+**正确做法**：始终 `python fleet.py start --count N --cwd .` （`.` 表示当前项目目录）。
+
 ## State: June 2026 — Agent Integration Complete
 
 ### Done

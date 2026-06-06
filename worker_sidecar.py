@@ -19,7 +19,6 @@ worker_sidecar.py — 工作者终端注册代理（子终端）
 
 import argparse
 import ctypes
-import httpx
 import os
 import signal
 import sys
@@ -42,6 +41,7 @@ def _url(dashboard: str, path: str) -> str:
 
 
 def _post(url: str, data: dict, timeout: float = 3):
+    import httpx
     try:
         return httpx.post(url, json=data, timeout=timeout)
     except Exception:
@@ -100,6 +100,7 @@ def report_output(name: str, dashboard: str, lines: list[dict]):
 
 def check_commands(name: str, dashboard: str) -> list[dict]:
     """拉取仪表盘下发的待处理命令。"""
+    import httpx
     try:
         r = httpx.get(
             _url(dashboard, f"/api/terminals/{name}/pending-commands"),

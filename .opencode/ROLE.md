@@ -87,6 +87,38 @@ python fleet.py logs <worker>
 > dispatch.py 会自动将 worker 注册到仪表盘并推送实时输出，
 > 你可以在 http://127.0.0.1:5000 查看每个 worker 的执行情况。
 
+## ⚠️ 已知陷阱（历史上犯过的错，不要重蹈覆辙）
+
+### 1. prompt 内容不要含 `-` 开头的文字
+dispatch.py 用 argparse 解析参数，prompt 中的 `-UseBasicParsing` 等会被当成 flags 解析。
+**正确做法**：复杂 prompt 先写入文件，再 `Get-Content` 读取后传递给 dispatch.py：
+```powershell
+$prompt = Get-Content -Path "_task.txt" -Raw -Encoding utf8
+python dispatch.py run beta $prompt --agent build --timeout 120
+```
+
+### 2. 同一个文件只能由一个 worker 修改
+按**文件**拆分任务，不要按功能拆分。涉及同一个文件的修改合并为一次派发。
+
+### 3. 创建 worker 后等待就绪
+`fleet.py start` 完成后不要立即 dispatch，等 3-5 秒或用 `fleet.py list` 确认 `healthy`。
+
+
+### 5. 理解每个参数在不同分支中的作用
+一个参数在某个分支中是Bug，在另一个分支中可能必不可少。
+例如：ProjectRoot 在普通模式中应删除，在 manager 模式中必须保留。
+
+### 6. 派发后立即验证 worker 的实际输出
+worker 的 summary 说已修复不代表改对了。
+必须亲自 Get-Content 读取代码确认。
+
+### 7. 用找删写三段式指令
+如果 worker 连续两次改不对，说明 prompt 不够精确。
+需要把指令改为：找到第X行 -> 删除这一行 -> 写入新行。
+
+### 4. 始终指定 `--cwd .`
+`python fleet.py start --count 3 --cwd .` — 否则 worker 会跑在默认的 `D:\code\todolist`。
+
 ## 📌 自我检查清单
 
 每次用户给你任务后，执行前默念：
