@@ -12,81 +12,24 @@ manager_sidecar.py — 轻量级管理者注册代理
 """
 
 import argparse
-import ctypes
-
 import os
 import signal
 import sys
 import time
+from _sidecar_common import force_utf8, url, post, parent_alive, register, unregister, heartbeat
 
-# Force UTF-8 on Windows for proper Chinese rendering
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
-        pass
+force_utf8()
 
 HEARTBEAT_INTERVAL = 10
 DEFAULT_NAME = "mgr-manager"
 PARENT_CHECK_INTERVAL = 2  # 每 N 秒检查父进程是否存活
 
 
-def _url(dashboard: str, path: str) -> str:
-    return f"{dashboard.rstrip('/')}{path}"
-
-
-def _post(url: str, data: dict, timeout: float = 3):
-    import httpx
-
-    try:
-        return httpx.post(url, json=data, timeout=timeout)
-    except Exception:
-        return None
-
 
 def _log(msg: str):
     print(f"\x1b[90m[sidecar] {msg}\x1b[0m", file=sys.stderr)
 
 
-def _parent_alive(pid: int | None) -> bool:
-    """检查父进程是否存活（Windows 下使用 kernel32.OpenProcess）。"""
-    if pid is None:
-        return True
-    try:
-        PROCESS_QUERY_INFORMATION = 0x0400
-        handle = ctypes.windll.kernel32.OpenProcess(
-            PROCESS_QUERY_INFORMATION, False, pid
-        )
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
-        # ERROR_INVALID_PARAMETER (87) = 进程不存在
-        return ctypes.windll.kernel32.GetLastError() != 87
-    except Exception:
-        return True  # 无法判断时默认存活，避免误杀
-
-
-def register(name: str, dashboard: str):
-    data = {
-        "name": name,
-        "role": "manager",
-        "pid": os.getpid(),
-        "cwd": os.getcwd(),
-    }
-    r = _post(_url(dashboard, "/api/terminals/register"), data)
-    if r and r.is_success:
-        _log(f"已注册 👑 {name} ({dashboard})")
-    else:
-        _log(f"注册失败: {r.status_code if r else '无法连接'}")
-
-
-def unregister(name: str, dashboard: str):
-    _post(_url(dashboard, f"/api/terminals/{name}/unregister"), {})
-    _log(f"已注销 {name}")
-
-
-def heartbeat(name: str, dashboard: str):
-    _post(_url(dashboard, f"/api/terminals/{name}/heartbeat"), {})
 
 
 def main():
@@ -105,9 +48,13 @@ def main():
 
     if args.unregister:
         unregister(name, dashboard)
+        _log(f"已注销 {name}")
         return
 
-    register(name, dashboard)
+    if register(name, dashboard, role='manager'):
+        _log(f"已注册 👑 {name} ({dashboard})")
+    else:
+        _log(f"注册失败: 无法连接")
 
     stop = False
 
@@ -126,7 +73,7 @@ def main():
                 time.sleep(1)
                 # 每隔 PARENT_CHECK_INTERVAL 秒检查一次父进程
                 if parent_pid and _ % PARENT_CHECK_INTERVAL == 0:
-                    if not _parent_alive(parent_pid):
+                    if not parent_alive(parent_pid):
                         _log("父进程已终止，自动注销")
                         stop = True
                         break
@@ -134,6 +81,7 @@ def main():
                 heartbeat(name, dashboard)
     finally:
         unregister(name, dashboard)
+        _log(f"已注销 {name}")
 
 
 if __name__ == "__main__":

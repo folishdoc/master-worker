@@ -16,6 +16,8 @@
   .header h1{font-size:16px;font-weight:700;color:#eee}
   .header h1 span{color:#667eea}
   .header .counts{font-size:11px;color:#555;margin-left:6px;font-weight:400}
+  .header .status-loading{color:#e6a23c}
+  .header .status-error{color:#f56c6c}
   .header .actions{display:flex;gap:6px}
   .header .actions button{
     background:rgba(102,126,234,0.1);border:1px solid rgba(102,126,234,0.2);
@@ -171,7 +173,8 @@
 <div id="main"></div>
 
 <div class="footer">
-  <span id="statusInfo">● 实时</span>
+  <span id="statusInfo">○ 连接中...</span>
+  <span id=retryBtn style=display:none;cursor:pointer;color:#667eea;font-size:11px;margin-left:8px onclick=refresh()>⟳ 重试</span>
 </div>
 
 <!-- Spawn Modal -->
@@ -367,7 +370,7 @@ function render(data){
     }
 
     // Add button
-    html += `<div class="add-card" style="cursor:default;color:#333" title="worker 由 fleet.py 管理">+ 新建</div>`;
+    html += `<div class="add-card" style="cursor:pointer;color:#667eea;background:rgba(102,126,234,0.1);border:1px solid rgba(102,126,234,0.2);padding:4px 10px;border-radius:4px;font-size:11px;display:inline-block;font-family:inherit;transition:all .1s" title="worker 由 fleet.py 管理" onclick="alert('请使用 fleet.py 管理 worker：python fleet.py start --count N')">+ 新建</div>`;
 
     html += `</div></div>`;
   }
@@ -402,7 +405,7 @@ function render(data){
   }
 
   if (total === 0) {
-    html = '<div style="text-align:center;padding:60px;color:#333;font-size:13px">暂无终端。启动一个 terminal-proxy.py 或点击 [+ 新建终端]</div>';
+    html = '<div style="text-align:center;padding:60px;color:#333;font-size:13px">暂无终端。使用 fleet.py 启动 worker 后才出现在这里</div>';
   }
 
   MAIN.innerHTML = html;
@@ -411,12 +414,16 @@ function render(data){
 
 // ── Fetch & refresh ──
 async function refresh(){
+  const retryBtn = document.getElementById('retryBtn');
+  STATUS.textContent = '○ 加载中...';
   try {
     const r = await fetch('/api/overview');
     const d = await r.json();
     render(d);
+    retryBtn.style.display = 'none';
   } catch(e){
     STATUS.textContent = '○ 断连';
+    retryBtn.style.display = 'inline';
   }
 }
 

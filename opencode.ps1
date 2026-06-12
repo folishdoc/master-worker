@@ -1,15 +1,32 @@
 ﻿    #!/usr/bin/env pwsh
 $ProjectRoot = Split-Path $MyInvocation.MyCommand.Definition -Parent
-$RealOpencode = "$env:APPDATA\npm\node_modules\opencode-ai\bin\opencode.exe"
+try {
+    # 必须避开本项目自己的 opencode.cmd / opencode.ps1，直接找 npm 全局的真实 exe
+    $NpmGlobal = (npm config get prefix 2>$null)
+    if (-not $NpmGlobal) { $NpmGlobal = "$env:APPDATA\npm" }
+    $NpmOpex = Join-Path $NpmGlobal "node_modules\opencode-ai\bin\opencode.exe"
+    if (Test-Path $NpmOpex) {
+        $RealOpencode = $NpmOpex
+    } else {
+        # 回退：从 PATH 中排除本项目目录后查找
+        $AllCmds = @(Get-Command opencode -All -ErrorAction Stop)
+        $RealOpencode = ($AllCmds | Where-Object { $_.Source -notmatch "^$([regex]::Escape($ProjectRoot))" } | Select-Object -First 1).Source
+    }
+} catch {
+    Write-Host "错误: 找不到 opencode 命令，请确认已安装: npm install -g opencode-ai" -ForegroundColor Red
+    exit 1
+}
 
 # ──────────────────────────────────────────────
 # Fleet password — 用于 fleet.py / dispatch.py 认证
 # ──────────────────────────────────────────────
 if (-not $env:OPENCODE_FLEET_PASSWORD) {
-    $env:OPENCODE_FLEET_PASSWORD = "opencode-fleet-local"
+    $chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    $env:OPENCODE_FLEET_PASSWORD = -join (1..24 | ForEach-Object { $chars[(Get-Random -Maximum $chars.Length)] })
+    Write-Host "生成随机 FLEET_PASSWORD: $env:OPENCODE_FLEET_PASSWORD" -ForegroundColor Yellow
 }
 if (-not $env:OPENCODE_SERVER_PASSWORD) {
-    $env:OPENCODE_SERVER_PASSWORD = "opencode-fleet-local"
+    $env:OPENCODE_SERVER_PASSWORD = $env:OPENCODE_FLEET_PASSWORD
 }
 
 # ──────────────────────────────────────────────
@@ -69,6 +86,7 @@ if ($isManagerMode) {
             exit 1
         }
         Write-Host "[opencode] 仪表盘已就绪 (http://127.0.0.1:5000)" -ForegroundColor Green
+        $DashPid | Out-File (Join-Path $ProjectRoot ".manager_dash.pid")
     }
 
     # 2. 确保 agent 配置存在
@@ -111,6 +129,8 @@ if ($isManagerMode) {
         if ($SidecarPid) { Stop-Process -Id $SidecarPid -Force -ErrorAction SilentlyContinue }
         # 停止仪表盘（仅当由本脚本启动时）
         if ($DashPid) { Stop-Process -Id $DashPid -Force -ErrorAction SilentlyContinue }
+        $pidFilePath = Join-Path $ProjectRoot ".manager_dash.pid"
+        if (Test-Path $pidFilePath) { Remove-Item $pidFilePath -Force }
         Write-Host "[opencode] 已退出" -ForegroundColor DarkGray
     }
     exit
@@ -132,7 +152,7 @@ if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Forc
 $sidecarProc = $null
 try {
     $client = New-Object System.Net.Sockets.TcpClient
-    $client.ConnectAsync('127.0.0.1', 5000).Wait(200) | Out-Null
+    $client.ConnectAsync('127.0.0.1', 5000).Wait(2000) | Out-Null
     if ($client.Connected) {
         $client.Close()
         $sidecarProc = Start-Process -FilePath python -WindowStyle Hidden -PassThru -ArgumentList @(

@@ -13,6 +13,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, render_template, request
+import logging
+from logging.handlers import RotatingFileHandler
 
 BASE = pathlib.Path(__file__).resolve().parent
 LOGS = BASE / "logs"
@@ -23,12 +25,51 @@ TASKS_JSON = BASE / "tasks.json"
 
 LOGS.mkdir(exist_ok=True)
 
+# ── Log rotation for dash.py itself ──
+_dash_log = BASE / 'logs' / 'dashboard-server.log'
+_handler = RotatingFileHandler(str(_dash_log), maxBytes=5*1024*1024, backupCount=3, encoding='utf-8')
+_handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(message)s'))
+_logger = logging.getLogger('dash')
+_logger.addHandler(_handler)
+_logger.setLevel(logging.INFO)
+# Suppress Flask default log
+try:
+    import werkzeug
+    try:
+        werkzeug.serve.WSGIRequestHandler.log = lambda self, type, msg, *args: None
+    except AttributeError:
+        pass
+except ImportError:
+    pass
+
 app = Flask(__name__, template_folder=str(TEMPLATES))
+
+# ── Optional bearer token auth ──
+DASHBOARD_TOKEN = os.environ.get('DASHBOARD_TOKEN')
+if DASHBOARD_TOKEN:
+    _logger.info('Dashboard token auth enabled')
+else:
+    _logger.info('Dashboard token auth disabled (set DASHBOARD_TOKEN to enable)')
+
+def require_auth(f):
+    from functools import wraps
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if DASHBOARD_TOKEN:
+            auth = request.headers.get('Authorization', '')
+            if not auth.startswith('Bearer ') or auth[7:] != DASHBOARD_TOKEN:
+                return jsonify({'error': 'unauthorized'}), 401
+        return f(*args, **kwargs)
+    return decorated
 
 # ── In-memory terminal output buffers ──
 terminal_buffer: dict[str, list[dict]] = defaultdict(list)
 TERMINAL_BUFFER_LOCK = threading.Lock()
 TERMINAL_BUFFER_MAX = 500
+
+# ── Lock ordering convention (prevent deadlock) ──
+# All code paths that acquire both locks MUST acquire them in this order:
+LOCK_ORDER = '_data_lock then TERMINAL_BUFFER_LOCK'
 
 # ── Terminal command queues (dashboard → proxy) ──
 command_queue: dict[str, list[dict]] = defaultdict(list)
@@ -108,7 +149,8 @@ def _push_terminal(entity: str, kind: str, text: str):
         buf = terminal_buffer[entity]
         buf.append(entry)
         if len(buf) > TERMINAL_BUFFER_MAX:
-            del buf[:50]
+            cutoff = int(TERMINAL_BUFFER_MAX * 0.8)
+            del buf[:len(buf) - cutoff]
 
 def _classify_line(text: str) -> str:
     stripped = text.strip()
@@ -192,6 +234,7 @@ def _heartbeat_cleaner():
 # ──────────────────────────────────────────────
 
 @app.route("/api/terminals/register", methods=["POST"])
+@require_auth
 def api_terminal_register():
     data = request.get_json(silent=True) or {}
     name = data.get("name")
@@ -214,6 +257,7 @@ def api_terminal_register():
     return jsonify({"status": "ok"})
 
 @app.route("/api/terminals/<name>/output", methods=["POST"])
+@require_auth
 def api_terminal_output(name: str):
     data = request.get_json(silent=True) or {}
     lines = data.get("lines", [])
@@ -224,10 +268,12 @@ def api_terminal_output(name: str):
             kind = line.get("kind") or _classify_line(text)
             buf.append({"kind": kind, "ts": _time(), "ts_epoch": time.time(), "source": name, "text": text})
         if len(buf) > TERMINAL_BUFFER_MAX:
-            del buf[:50]
+            cutoff = int(TERMINAL_BUFFER_MAX * 0.8)
+            del buf[:len(buf) - cutoff]
     return jsonify({"status": "ok"})
 
 @app.route("/api/terminals/<name>/heartbeat", methods=["POST"])
+@require_auth
 def api_terminal_heartbeat(name: str):
     with _data_lock:
         if name in _terminals:
@@ -238,6 +284,7 @@ def api_terminal_heartbeat(name: str):
     return jsonify({"status": "ok"})
 
 @app.route("/api/terminals/<name>/unregister", methods=["POST"])
+@require_auth
 def api_terminal_unregister(name: str):
     with _data_lock:
         _cascade_unregister(name)
@@ -289,6 +336,7 @@ def api_terminal_pending_commands(name: str):
     return jsonify({"commands": cmds})
 
 @app.route("/api/terminals/<name>/stdin", methods=["POST"])
+@require_auth
 def api_terminal_stdin(name: str):
     data = request.get_json(silent=True) or {}
     text = data.get("text", "").strip()
@@ -300,6 +348,7 @@ def api_terminal_stdin(name: str):
     return jsonify({"status": "ok", "queued": True})
 
 @app.route("/api/terminals/<name>/interrupt", methods=["POST"])
+@require_auth
 def api_terminal_interrupt(name: str):
     with COMMAND_QUEUE_LOCK:
         command_queue[name].append({"type": "interrupt"})
@@ -333,6 +382,7 @@ def api_groups_list():
     return jsonify({"groups": result})
 
 @app.route("/api/groups", methods=["POST"])
+@require_auth
 def api_group_create():
     data = request.get_json(silent=True) or {}
     gid = data.get("id", "").strip()
@@ -354,6 +404,7 @@ def api_group_create():
     return jsonify({"status": "ok"})
 
 @app.route("/api/groups/<gid>", methods=["PUT"])
+@require_auth
 def api_group_update(gid: str):
     data = request.get_json(silent=True) or {}
     with _data_lock:
@@ -367,6 +418,7 @@ def api_group_update(gid: str):
     return jsonify({"error": "not found"}), 404
 
 @app.route("/api/groups/<gid>", methods=["DELETE"])
+@require_auth
 def api_group_delete(gid: str):
     with _data_lock:
         for g in list(_groups):
@@ -382,6 +434,7 @@ def api_group_delete(gid: str):
     return jsonify({"error": "not found"}), 404
 
 @app.route("/api/terminals/<name>/group", methods=["POST"])
+@require_auth
 def api_terminal_set_group(name: str):
     data = request.get_json(silent=True) or {}
     gid = data.get("group_id")
@@ -407,6 +460,7 @@ def api_tasks_list():
     return jsonify({"tasks": result})
 
 @app.route("/api/tasks", methods=["POST"])
+@require_auth
 def api_task_create():
     data = request.get_json(silent=True) or {}
     task = {
@@ -427,6 +481,7 @@ def api_task_create():
     return jsonify({"status": "ok", "task": task})
 
 @app.route("/api/tasks/<tid>", methods=["PUT"])
+@require_auth
 def api_task_update(tid: str):
     data = request.get_json(silent=True) or {}
     with _data_lock:
@@ -441,6 +496,7 @@ def api_task_update(tid: str):
     return jsonify({"error": "not found"}), 404
 
 @app.route("/api/tasks/<tid>", methods=["DELETE"])
+@require_auth
 def api_task_delete(tid: str):
     with _data_lock:
         for t in list(_tasks):
@@ -531,5 +587,6 @@ if __name__ == "__main__":
     threading.Thread(target=_heartbeat_cleaner, daemon=True).start()
     threading.Thread(target=_task_status_checker, daemon=True).start()
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 5000
+    _logger.info(f'Dashboard starting on http://127.0.0.1:{port}')
     print(f"opencode 终端监视器 → http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)

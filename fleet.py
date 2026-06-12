@@ -26,7 +26,7 @@ REGISTRY = BASE / "registry.json"
 LOGS = BASE / "logs"
 
 DEFAULT_PORT_FROM = 4097
-DEFAULT_CWD = pathlib.Path(r"D:\code\todolist")
+DEFAULT_CWD = pathlib.Path(".")
 PASSWORD_ENV = "OPENCODE_FLEET_PASSWORD"
 SERVER_PASSWORD_ENV = "OPENCODE_SERVER_PASSWORD"
 SERVER_USERNAME = "opencode"
@@ -38,6 +38,7 @@ GRACEFUL_STOP_TIMEOUT_S = 5.0
 PORT_PROBE_COUNT = 20
 
 IS_WINDOWS = os.name == "nt"
+VERSION = "2.0.0"
 CREATE_NO_WINDOW = 0x08000000 if IS_WINDOWS else 0
 DETACHED_PROCESS = 0x00000008 if IS_WINDOWS else 0
 DASHBOARD_URL_ENV = "OPENCODE_DASHBOARD"
@@ -242,6 +243,18 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def _rotate_log_if_needed(log_path: pathlib.Path, max_bytes=5*1024*1024, backup_count=3) -> None:
+    if log_path.exists() and log_path.stat().st_size > max_bytes:
+        for i in range(backup_count - 1, 0, -1):
+            older = log_path.with_suffix(f".log.{i}")
+            newer = log_path.with_suffix(f".log.{i - 1}")
+            if older.exists():
+                older.unlink()
+            if newer.exists():
+                newer.rename(older)
+        log_path.rename(log_path.with_suffix(".log.0"))
+
+
 def _kill_pid(pid: int) -> None:
     if IS_WINDOWS:
         subprocess.run(
@@ -298,6 +311,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             print(f"error: {e}", file=sys.stderr)
             return 1
         log_path = LOGS / f"{name}.log"
+        _rotate_log_if_needed(log_path)
         log_fh = log_path.open("ab", buffering=0)
         cmd = [
             exe, "serve",
@@ -499,18 +513,36 @@ def cmd_restart(args: argparse.Namespace) -> int:
         print(f"error: worker {args.name!r} not in registry", file=sys.stderr)
         return 2
     w = reg["workers"][args.name]
-    saved = {k: w[k] for k in ("port", "cwd", "model")}
-    rc = cmd_stop(argparse.Namespace(name=args.name, all=False))
-    if rc != 0:
-        return rc
-    ns = argparse.Namespace(
+
+    # Stop the worker (direct PID kill + registry cleanup)
+    print(f"restarting {args.name} (pid {w['pid']}, port {w['port']}) ...", end="", flush=True)
+    if _pid_alive(w["pid"]):
+        try:
+            httpx.post(
+                f"http://127.0.0.1:{w['port']}/instance/dispose",
+                auth=_auth(), timeout=2.0,
+            )
+        except (httpx.HTTPError, RuntimeError):
+            pass
+        deadline = time.time() + GRACEFUL_STOP_TIMEOUT_S
+        while time.time() < deadline and _pid_alive(w["pid"]):
+            time.sleep(0.2)
+        if _pid_alive(w["pid"]):
+            _kill_pid(w["pid"])
+            time.sleep(0.3)
+
+    # Remove from registry
+    del reg["workers"][args.name]
+    save_registry(reg)
+
+    # Start with same config
+    return cmd_start(argparse.Namespace(
         name=args.name,
         count=1,
-        port_from=saved["port"],
-        cwd=saved["cwd"],
-        model=saved["model"],
-    )
-    return cmd_start(ns)
+        port_from=w["port"],
+        cwd=w["cwd"],
+        model=w.get("model"),
+    ))
 
 
 # ----------------------------------------------------------------------------
@@ -586,17 +618,39 @@ def cmd_clean(args: argparse.Namespace) -> int:
 
 
 # ----------------------------------------------------------------------------
+# prune
+# ----------------------------------------------------------------------------
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    reg = load_registry()
+    removed = []
+    for name in list(reg["workers"].keys()):
+        w = reg["workers"][name]
+        alive = _pid_alive(w["pid"])
+        if not alive:
+            del reg["workers"][name]
+            removed.append(name)
+    save_registry(reg)
+    if removed:
+        print(f"pruned {len(removed)} dead worker(s): {', '.join(removed)}")
+    else:
+        print("no dead workers to prune")
+    return 0
+
+
+# ----------------------------------------------------------------------------
 # main
 # ----------------------------------------------------------------------------
 
-def main() -> int:
+def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="fleet",
         description="opencode fleet manager — manage multiple `opencode serve` workers",
     )
+    p.add_argument("--version", action="version", version=f"fleet v{VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("start", help="start worker(s)")
+    s = sub.add_parser("start", help="start one or more workers")
     s.add_argument("--name", help="explicit name (single worker mode)")
     s.add_argument("--count", type=int, default=1, help="how many workers (default: 1)")
     s.add_argument(
@@ -611,7 +665,7 @@ def main() -> int:
     s.add_argument("--creator", help="creator label for the worker")
     s.set_defaults(func=cmd_start)
 
-    s = sub.add_parser("stop", help="stop worker(s)")
+    s = sub.add_parser("stop", help="stop one or more workers")
     s.add_argument("name", nargs="?", help="worker name to stop")
     s.add_argument("--all", action="store_true", help="stop all workers")
     s.set_defaults(func=cmd_stop)
@@ -636,8 +690,16 @@ def main() -> int:
     s = sub.add_parser("clean", help="stop all workers and remove registry")
     s.set_defaults(func=cmd_clean)
 
-    args = p.parse_args()
-    return args.func(args)
+    s = sub.add_parser("prune", help="remove dead workers from registry")
+    s.set_defaults(func=cmd_prune)
+
+    args = p.parse_args(argv)
+    try:
+        rc = args.func(args)
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        rc = 1
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

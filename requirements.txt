@@ -1,0 +1,4 @@
+httpx>=0.25
+flask>=2.3
+pytest>=7.4
+pytest-mock>=3.10

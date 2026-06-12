@@ -1,0 +1,19 @@
+[build-system]
+requires = ['setuptools>=68']
+build-backend = 'setuptools.backends._legacy:_Backend'
+
+[project]
+name = 'opencode-fleet'
+version = '2.0.0'
+description = 'Multi-agent task dispatching system for opencode AI'
+requires-python = '>=3.10'
+license = {text = 'MIT'}
+authors = [{name = 'opencode-fleet contributors'}]
+dependencies = ['httpx>=0.25', 'flask>=2.3']
+
+[project.urls]
+Homepage = 'https://github.com/opencode/fleet'
+
+[tool.pytest.ini_options]
+testpaths = ['tests']
+python_files = ['test_*.py']

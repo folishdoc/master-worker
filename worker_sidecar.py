@@ -18,84 +18,21 @@ worker_sidecar.py — 工作者终端注册代理（子终端）
 """
 
 import argparse
-import ctypes
 import os
 import signal
 import sys
 import time
+from _sidecar_common import force_utf8, url, post, parent_alive, register, unregister, heartbeat, report_output
 
-# Force UTF-8 on Windows for proper Chinese rendering
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8")
-    except (AttributeError, OSError):
-        pass
+force_utf8()
 
 HEARTBEAT_INTERVAL = 10
 PARENT_CHECK_INTERVAL = 2
 DEFAULT_NAME_PREFIX = "worker"
 
 
-def _url(dashboard: str, path: str) -> str:
-    return f"{dashboard.rstrip('/')}{path}"
-
-
-def _post(url: str, data: dict, timeout: float = 3):
-    import httpx
-    try:
-        return httpx.post(url, json=data, timeout=timeout)
-    except Exception:
-        return None
-
-
 def _log(msg: str):
     print(f"\x1b[90m[worker-sidecar] {msg}\x1b[0m", file=sys.stderr)
-
-
-def _parent_alive(pid):
-    if pid is None:
-        return True
-    import ctypes
-    try:
-        PROCESS_QUERY_INFORMATION = 0x0400
-        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_INFORMATION, False, pid)
-        if handle:
-            ctypes.windll.kernel32.CloseHandle(handle)
-            return True
-        return ctypes.windll.kernel32.GetLastError() != 87
-    except Exception:
-        return True
-
-
-def register(name: str, dashboard: str, parent: str | None = None):
-    data = {
-        "name": name,
-        "role": "implementer",
-        "pid": os.getpid(),
-        "cwd": os.getcwd(),
-    }
-    if parent:
-        data["parent"] = parent
-    r = _post(_url(dashboard, "/api/terminals/register"), data)
-    if r and r.is_success:
-        parent_info = f" (parent: {parent})" if parent else ""
-        _log(f"已注册 🔧 {name}{parent_info} ({dashboard})")
-    else:
-        _log(f"注册失败: {r.status_code if r else '无法连接'}")
-
-
-def unregister(name: str, dashboard: str):
-    _post(_url(dashboard, f"/api/terminals/{name}/unregister"), {})
-    _log(f"已注销 {name}")
-
-
-def heartbeat(name: str, dashboard: str):
-    _post(_url(dashboard, f"/api/terminals/{name}/heartbeat"), {})
-
-
-def report_output(name: str, dashboard: str, lines: list[dict]):
-    """向仪表盘推送输出行。"""
-    _post(_url(dashboard, f"/api/terminals/{name}/output"), {"lines": lines})
 
 
 def check_commands(name: str, dashboard: str) -> list[dict]:
@@ -103,7 +40,7 @@ def check_commands(name: str, dashboard: str) -> list[dict]:
     import httpx
     try:
         r = httpx.get(
-            _url(dashboard, f"/api/terminals/{name}/pending-commands"),
+            url(dashboard, f"/api/terminals/{name}/pending-commands"),
             timeout=3,
         )
         if r.status_code == 200:
@@ -138,10 +75,15 @@ def main():
 
     if args.unregister:
         unregister(name, dashboard)
+        _log(f"已注销 {name}")
         return
 
     parent_pid = args.parent_pid
-    register(name, dashboard, parent=args.parent)
+    if register(name, dashboard, parent=args.parent):
+        parent_info = f" (parent: {args.parent})" if args.parent else ""
+        _log(f"已注册 🔧 {name}{parent_info} ({dashboard})")
+    else:
+        _log("注册失败: 无法连接")
 
     # oneshot 模式：推送输出后直接退出
     if args.oneshot:
@@ -150,6 +92,7 @@ def main():
         ])
         _log(f"已推送 oneshot 输出，准备注销")
         unregister(name, dashboard)
+        _log(f"已注销 {name}")
         return
 
     stop = False
@@ -176,7 +119,7 @@ def main():
             heartbeat(name, dashboard)
 
             # 检查父进程是否存活
-            if parent_pid and not _parent_alive(parent_pid):
+            if parent_pid and not parent_alive(parent_pid):
                 _log("父进程已终止，自动注销")
                 stop = True
                 break
@@ -194,6 +137,7 @@ def main():
                     ])
     finally:
         unregister(name, dashboard)
+        _log(f"已注销 {name}")
 
 
 if __name__ == "__main__":

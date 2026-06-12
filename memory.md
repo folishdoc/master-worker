@@ -71,10 +71,6 @@ Instead of a PTY wrapper, we:
 4. Task dispatching happens via `bash` tool: `python dispatch.py run <worker> "<task>"`
 5. No output interception needed — opencode handles the TUI natively
 
-### Historical Note — PTY Proxy (deleted)
-
-The original prototype used `terminal-proxy.py` + `mopencode.ps1` to wrap opencode in a PTY for MITM-style interception. This caused persistent TUI bugs (bytes vs str, ANSI buffer corruption, terminal state leak). Replaced entirely by native opencode Agent system — see Architecture above.
-
 ## Important Commands
 
 ```powershell
@@ -138,6 +134,8 @@ python dispatch.py run beta $prompt --agent build --timeout 120
 **根因**：`fleet.py` 的 `DEFAULT_CWD` 硬编码为 `D:\code\todolist`。
 
 **正确做法**：始终 `python fleet.py start --count N --cwd .` （`.` 表示当前项目目录）。
+
+已修复：DEFAULT_CWD 从 `D:\code\todolist` 改为 `.`
 
 ## State: June 2026 — Agent Integration Complete
 

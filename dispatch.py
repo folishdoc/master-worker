@@ -17,6 +17,8 @@ Output convention:
 """
 from __future__ import annotations
 
+VERSION = '2.0.0'
+
 import argparse
 import json
 import os
@@ -56,6 +58,7 @@ _current_session: Optional[tuple[int, str]] = None  # (port, session_id)
 # ----------------------------------------------------------------------------
 
 def load_registry() -> dict:
+    """Load the worker registry from registry.json."""
     if not REGISTRY.exists():
         raise RuntimeError(
             f"no registry at {REGISTRY}; start workers first with `python fleet.py start`"
@@ -68,6 +71,7 @@ def load_registry() -> dict:
 
 
 def get_password() -> str:
+    """Get the fleet password from the environment variable."""
     pwd = os.environ.get(PASSWORD_ENV)
     if not pwd:
         raise RuntimeError(
@@ -79,6 +83,7 @@ def get_password() -> str:
 
 
 def auth() -> tuple[str, str]:
+    """Return HTTP basic auth credentials for API calls."""
     return (SERVER_USERNAME, get_password())
 
 
@@ -87,6 +92,7 @@ def base_url(port: int) -> str:
 
 
 def resolve_worker(reg: dict, name: str) -> dict:
+    """Look up a worker by name in the registry."""
     if name not in reg["workers"]:
         raise RuntimeError(
             f"worker {name!r} not in registry; available: {', '.join(reg['workers'].keys()) or '(none)'}"
@@ -99,6 +105,7 @@ def resolve_worker(reg: dict, name: str) -> dict:
 # ----------------------------------------------------------------------------
 
 def health(port: int) -> dict:
+    """Check if a worker's health endpoint is responsive."""
     try:
         r = httpx.get(
             f"{base_url(port)}/global/health", auth=auth(), timeout=HEALTH_TIMEOUT
@@ -111,6 +118,7 @@ def health(port: int) -> dict:
 
 
 def create_session(port: int, title: Optional[str] = None) -> dict:
+    """Create a new session on the given worker."""
     body = {"title": title} if title else {}
     r = httpx.post(
         f"{base_url(port)}/session", auth=auth(), json=body, timeout=HTTP_TIMEOUT
@@ -126,6 +134,7 @@ def prompt_async(
     agent: str = "build",
     model: Optional[str] = None,
 ) -> None:
+    """Send a prompt to an existing session asynchronously."""
     body: dict = {
         "parts": [{"type": "text", "text": text}],
         "agent": agent,
@@ -143,6 +152,7 @@ def prompt_async(
 
 
 def get_session(port: int, session_id: str) -> dict:
+    """Get session metadata by ID."""
     r = httpx.get(
         f"{base_url(port)}/session/{session_id}", auth=auth(), timeout=HTTP_TIMEOUT
     )
@@ -151,6 +161,7 @@ def get_session(port: int, session_id: str) -> dict:
 
 
 def get_session_messages(port: int, session_id: str, limit: int = 300) -> list:
+    """Get messages for a given session."""
     r = httpx.get(
         f"{base_url(port)}/session/{session_id}/message",
         auth=auth(), params={"limit": limit}, timeout=15,
@@ -160,6 +171,7 @@ def get_session_messages(port: int, session_id: str, limit: int = 300) -> list:
 
 
 def get_session_diff(port: int, session_id: str) -> list:
+    """Get file diff for a session."""
     try:
         r = httpx.get(
             f"{base_url(port)}/session/{session_id}/diff",
@@ -173,6 +185,7 @@ def get_session_diff(port: int, session_id: str) -> list:
 
 
 def abort_session(port: int, session_id: str) -> bool:
+    """Abort a running session on a worker."""
     try:
         r = httpx.post(
             f"{base_url(port)}/session/{session_id}/abort",
@@ -184,6 +197,7 @@ def abort_session(port: int, session_id: str) -> bool:
 
 
 def list_sessions(port: int) -> list:
+    """List all sessions on a worker."""
     r = httpx.get(
         f"{base_url(port)}/session", auth=auth(), timeout=HTTP_TIMEOUT
     )
@@ -393,7 +407,7 @@ def extract_final_text(messages: list) -> str:
 
 
 def extract_tool_calls(messages: list) -> list[dict]:
-    """All tool parts across all messages, in order."""
+    """Extract all tool calls from session messages, in order."""
     out: list[dict] = []
     for msg in messages:
         for p in msg.get("parts", []) or []:
@@ -409,6 +423,7 @@ def extract_tool_calls(messages: list) -> list[dict]:
 
 
 def extract_files_changed(diff: list) -> list[dict]:
+    """Extract file changes from a session diff."""
     out: list[dict] = []
     for d in diff or []:
         if not isinstance(d, dict):
@@ -545,6 +560,7 @@ def make_live_printer(worker_name: str) -> Callable[[str, dict], None]:
 # ----------------------------------------------------------------------------
 
 def print_summary(
+
     worker_name: str,
     session_id: str,
     messages: list,
@@ -552,6 +568,7 @@ def print_summary(
     duration: float,
     json_mode: bool = False,
 ):
+    """Print or emit JSON summary of a completed session."""
     final_text = extract_final_text(messages)
     tool_calls = extract_tool_calls(messages)
     files = extract_files_changed(diff)
@@ -588,6 +605,7 @@ def print_summary(
 
 
 def extract_session_error(messages: list) -> Optional[str]:
+    """Extract the first error from session messages, if any."""
     for msg in messages:
         info = msg.get("info", {}) or {}
         err = info.get("error")
@@ -609,7 +627,23 @@ def _sigint_handler(signum, frame):
         abort_session(port, sid)
 
 
+def _retry_with_backoff(fn, max_retries=3, base_delay=1.0, label='operation'):
+    """Retry a callable with exponential backoff on HTTP/Runtime errors."""
+    last_exc = None
+    for attempt in range(max_retries):
+        try:
+            return fn()
+        except (httpx.HTTPError, RuntimeError) as e:
+            last_exc = e
+            if attempt < max_retries - 1:
+                delay = base_delay * (2 ** attempt)
+                print(f'  retrying {label} in {delay:.1f}s (attempt {attempt+1}/{max_retries})...', file=sys.stderr, flush=True)
+                time.sleep(delay)
+    raise last_exc
+
+
 def cmd_run(args) -> int:
+    """Dispatch a task to a worker and optionally wait for completion."""
     global _current_session, _abort_requested
     _abort_requested = False
 
@@ -628,15 +662,19 @@ def cmd_run(args) -> int:
         register_worker_on_dashboard(name, w.get("pid"), parent=PARENT_TERMINAL)
         push_output_to_dashboard(name, f"任务已派发至 {name}", kind="system")
 
-    h = health(port)
+    try:
+        h = _retry_with_backoff(lambda: health(port), label='health-check')
+    except (httpx.HTTPError, RuntimeError) as e:
+        print(f"error: worker {name} unhealthy: {e}", file=sys.stderr)
+        return 1
     if not h.get("healthy"):
         print(f"error: worker {name} unhealthy: {h}", file=sys.stderr)
         return 1
 
     title = args.prompt[:60] + ("…" if len(args.prompt) > 60 else "")
     try:
-        sess = create_session(port, title=title)
-    except httpx.HTTPError as e:
+        sess = _retry_with_backoff(lambda: create_session(port, title=title), label='create-session')
+    except (httpx.HTTPError, RuntimeError) as e:
         print(f"error: failed to create session: {e}", file=sys.stderr)
         return 1
     session_id = sess["id"]
@@ -649,7 +687,7 @@ def cmd_run(args) -> int:
         push_output_to_dashboard(name, f"任务: {_truncate(args.prompt, 120)}", kind="system")
 
     try:
-        prompt_async(port, session_id, args.prompt, agent=args.agent, model=args.model)
+        _retry_with_backoff(lambda: prompt_async(port, session_id, args.prompt, agent=args.agent, model=args.model), label='dispatch-prompt')
     except (httpx.HTTPError, ValueError) as e:
         print(f"error: failed to dispatch prompt: {e}", file=sys.stderr)
         return 1
@@ -729,6 +767,7 @@ def cmd_run(args) -> int:
 
 
 def cmd_follow(args) -> int:
+    """Attach to an existing session and stream its events to completion."""
     try:
         reg = load_registry()
         w = resolve_worker(reg, args.worker)
@@ -788,6 +827,7 @@ def cmd_follow(args) -> int:
 
 
 def cmd_status(args) -> int:
+    """Show the final result of a completed session."""
     try:
         reg = load_registry()
         w = resolve_worker(reg, args.worker)
@@ -826,6 +866,7 @@ def cmd_status(args) -> int:
 
 
 def cmd_abort(args) -> int:
+    """Abort a running session on a worker."""
     try:
         reg = load_registry()
         w = resolve_worker(reg, args.worker)
@@ -841,6 +882,7 @@ def cmd_abort(args) -> int:
 
 
 def cmd_list(args) -> int:
+    """List sessions on a worker."""
     try:
         reg = load_registry()
         w = resolve_worker(reg, args.worker)
@@ -889,11 +931,12 @@ def cmd_list(args) -> int:
 # main
 # ----------------------------------------------------------------------------
 
-def main() -> int:
+def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="dispatch",
         description="opencode fleet task dispatcher (P2: send prompts to workers)",
     )
+    p.add_argument('--version', action='version', version=f'dispatch v{VERSION}')
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("run", help="dispatch a task to a worker (sync or async)")
@@ -941,8 +984,13 @@ def main() -> int:
     s.add_argument("--limit", "-n", type=int, default=20, help="max sessions to show (default: 20)")
     s.set_defaults(func=cmd_list)
 
-    args = p.parse_args()
-    return args.func(args)
+    args = p.parse_args(argv)
+    try:
+        rc = args.func(args)
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        rc = 1
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

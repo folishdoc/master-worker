@@ -7,3 +7,17 @@ tmp_task.txt
 terminals.json
 groups.json
 tasks.json
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.egg-info/
+dist/
+build/
+.idea/
+.vscode/
+.manager_dash.pid
+_task_*.txt
+Thumbs.db
+.DS_Store
